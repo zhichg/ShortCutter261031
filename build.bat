@@ -19,9 +19,10 @@ gcc -static -Os -s ^
     src\actions.c ^
     src\dashboard.c ^
     src\quick_input.c ^
+    src\pinyin.c ^
     src\resource.o ^
     -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -ladvapi32 ^
-    -lole32 -loleaut32 -luuid -luxtheme -lcomdlg32 ^
+    -lole32 -ldwmapi -luuid -luxtheme -lcomdlg32 ^
     -mwindows
 if errorlevel 1 goto :err
 

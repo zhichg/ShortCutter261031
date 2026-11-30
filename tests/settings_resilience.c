@@ -27,7 +27,6 @@ BOOL Config_AutoStart(int enabled){startupCalls++;if(startupFail){Config_Error((
 void Scripts_ScanAndSync(void){}
 void Dashboard_ApplyOpacity(void){applies++;}
 void Dashboard_ApplyTheme(void){}
-void Dashboard_ApplyLayout(void){}
 void Dashboard_ApplyLanguage(void){}
 void Tray_ApplyLanguage(void){}
 void Action_ExecuteCustom(const GestureDef *gesture){(void)gesture;}
@@ -40,7 +39,8 @@ int Action_ValidateKeySeq(const char *seq,wchar_t *out,size_t count){if(strstr(s
 void Action_FormatKeySeq(const char *seq,wchar_t *out,size_t count){SC_WideFromUtf8(out,count,seq);}
 const wchar_t *SC_GetInputStatusText(void){return SC_Text(L"Listening",L"监听中");}
 void SC_ReportError(const wchar_t *operation,DWORD error){(void)operation;(void)error;reported++;}
-static int TestBox(HWND window,LPCWSTR text,LPCWSTR title,UINT flags){(void)window;(void)text;(void)title;(void)flags;boxes++;return IDYES;}
+static int closeAnswer=IDOK;
+static int TestBox(HWND window,LPCWSTR text,LPCWSTR title,UINT flags){(void)window;(void)text;(void)title;boxes++;return (flags&MB_TYPEMASK)==MB_OKCANCEL?closeAnswer:IDYES;}
 static SHORT TestKeys(int vk){return keys[vk]?(SHORT)0x8000:0;}
 #define MessageBoxW TestBox
 #define GetKeyState TestKeys
@@ -48,6 +48,7 @@ static SHORT TestKeys(int vk){return keys[vk]?(SHORT)0x8000:0;}
 #define SETTINGS_UI_SOURCE "../src/ui.c"
 #endif
 #include SETTINGS_UI_SOURCE
+#include "../src/pinyin.c"
 #undef MessageBoxW
 #undef GetKeyState
 #undef g_cfg
@@ -55,7 +56,7 @@ static SHORT TestKeys(int vk){return keys[vk]?(SHORT)0x8000:0;}
 static void Check(int condition,const char *name){checks++;printf("%s: %s\n",condition?"PASS":"FAIL",name);if(!condition)failures++;}
 static void Pump(void){MSG m;while(PeekMessageW(&m,NULL,0,0,PM_REMOVE)){if(!UI_ProcessDialogMessage(&m)){TranslateMessage(&m);DispatchMessageW(&m);}}}
 static Command *Add(int id,const char *name){Command *c=&g_cfg.commands[g_cfg.commandCount++];memset(c,0,sizeof(*c));c->id=id;c->type=CMD_RUN;SC_CopyUtf8(c->name,sizeof(c->name),name);SC_CopyUtf8(c->runPath,sizeof(c->runPath),"fixture.exe");SC_CopyUtf8(c->group,sizeof(c->group),"Apps");g_cfg.nextCmdId=id+1;return c;}
-static void Open(void){UI_Show(NULL);Pump();}
+static void Open(void){UI_Show();Pump();}
 static void Close(void){if(g_hDlg)DestroyWindow(g_hDlg);Pump();}
 static void Language(int language){HWND combo=GetDlgItem(g_hDlg,CID_LANGUAGE);SendMessageW(combo,CB_SETCURSEL,language==UI_LANG_CHINESE?0:1,0);SendMessageW(g_hDlg,WM_COMMAND,MAKEWPARAM(CID_LANGUAGE,CBN_SELCHANGE),(LPARAM)combo);}
 static int ActualIndex(int id){for(int i=0;i<g_cfg.commandCount;i++)if(g_cfg.commands[i].id==id)return i;return -1;}
@@ -70,24 +71,24 @@ static void TestSizeMemory(void)
 {
     int actualMinimum=g_cfg.minGesture,actualLanguage=g_cfg.uiLanguage;
     Open();SetDlgItemTextW(g_hDlg,3002,L"288");Language(actualLanguage==UI_LANG_CHINESE?UI_LANG_ENGLISH:UI_LANG_CHINESE);
-    int before=saved;ResizeClient(640,480);
+    int before=saved;ResizeClient(660,520);
     Check(saved==before,"dragging updates dimensions without saving on every size message");
     SendMessageW(g_hDlg,WM_EXITSIZEMOVE,0,0);
-    Check(saved==before+1 && g_cfg.settingsWidth==640 && g_cfg.settingsHeight==480,"drag end saves the normal client width and height");
+    Check(saved==before+1 && g_cfg.settingsWidth==660 && g_cfg.settingsHeight==520,"drag end saves the normal client width and height");
     Check(g_cfg.minGesture==actualMinimum && g_cfg.uiLanguage==actualLanguage,"saving geometry excludes unapplied preferences and language preview");Close();
     Check(saved==before+1,"closing after drag end avoids an unnecessary second save");
     g_cfg.settingsWidth=g_cfg.settingsHeight=0;Config_Load();Open();RECT client;GetClientRect(g_hDlg,&client);
-    Check(client.right==640 && client.bottom==480,"reloading persisted configuration restores width and height on reopen");
-    ResizeClient(620,460);before=saved;Check(UI_Apply(g_hDlg) && g_cfg.settingsWidth==620 && g_cfg.settingsHeight==460,"Apply includes a pending resize in the same configuration transaction");Close();
+    Check(client.right==660 && client.bottom==520,"reloading persisted configuration restores width and height on reopen");
+    ResizeClient(640,500);before=saved;Check(UI_Apply(g_hDlg) && g_cfg.settingsWidth==640 && g_cfg.settingsHeight==500,"Apply includes a pending resize in the same configuration transaction");Close();
     Check(saved==before+1,"Apply followed by close saves the geometry only once");
     Open();before=saved;ShowWindow(g_hDlg,SW_MAXIMIZE);Pump();Close();
-    Check(saved==before && g_cfg.settingsWidth==620 && g_cfg.settingsHeight==460,"closing a maximized window retains its normal dimensions");
+    Check(saved==before && g_cfg.settingsWidth==640 && g_cfg.settingsHeight==500,"closing a maximized window retains its normal dimensions");
     Open();before=saved;ShowWindow(g_hDlg,SW_MINIMIZE);Pump();Close();
-    Check(saved==before && g_cfg.settingsWidth==620 && g_cfg.settingsHeight==460,"closing a minimized window retains its normal dimensions");
+    Check(saved==before && g_cfg.settingsWidth==640 && g_cfg.settingsHeight==500,"closing a minimized window retains its normal dimensions");
     g_dpiScale=144;Open();GetClientRect(g_hDlg,&client);
-    Check(client.right==930 && client.bottom==690,"stored logical dimensions restore correctly at 150 percent scaling");Close();g_dpiScale=96;
+    Check(client.right==960 && client.bottom==750,"stored logical dimensions restore correctly at 150 percent scaling");Close();g_dpiScale=96;
     Open();before=saved;int oldReported=reported;ResizeClient(740,540);saveFail=1;SendMessageW(g_hDlg,WM_EXITSIZEMOVE,0,0);
-    Check(g_windowSizeSaveFailed && reported==oldReported+1 && GetPrivateProfileIntW(L"Settings",L"SettingsWindowWidth",0,ini)==620,"geometry save failure reports an error and preserves the previous disk value");
+    Check(g_windowSizeSaveFailed && reported==oldReported+1 && GetPrivateProfileIntW(L"Settings",L"SettingsWindowWidth",0,ini)==640,"geometry save failure reports an error and preserves the previous disk value");
     saveFail=0;SendMessageW(g_hDlg,WM_EXITSIZEMOVE,0,0);
     Check(!g_windowSizeSaveFailed && saved==before+2 && GetPrivateProfileIntW(L"Settings",L"SettingsWindowWidth",0,ini)==740,"a failed geometry save can retry even when the dimensions have not changed");Close();
     Open();ResizeClient(700,510);SetDlgItemTextW(g_hDlg,3002,L"999");Close();Config_Load();
@@ -177,6 +178,19 @@ static void TestRecorderCaptureLifecycle(void)
     DrawRecorderPath();
     Check(g_recTotalSamples==3 && !g_recording && GetCapture()!=g_hRecCanvas,
         "a fourth recording cannot replace saved samples or acquire capture");
+    SendMessageW(g_hRecDlg,WM_COMMAND,105,0);
+    GetWindowTextW(g_hRecChain,directions,128);GetWindowTextW(g_hRecSampLabel,label,64);
+    Check(g_recTotalSamples==2 && !g_recPtCount && !g_recSampleCounts[2] && !g_recSampleChains[2][0] &&
+        g_recSampleCounts[0]==6 && g_recSampleCounts[1]==6 &&
+        !wcscmp(directions,L"↑ →  |  ↑ →") && !wcscmp(label,L"采样：2/3"),
+        "Undo removes only the latest sample and keeps the earlier ones");
+    SendMessageW(g_hRecCanvas,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(20,20));
+    SendMessageW(g_hRecDlg,WM_COMMAND,105,0);
+    Check(g_recording && g_recTotalSamples==2,"Undo waits while a stroke is being drawn");
+    SendMessageW(g_hRecCanvas,WM_CANCELMODE,0,0);
+    DrawRecorderPath();
+    Check(g_recTotalSamples==3 && g_recSampleCounts[2]==6,
+        "a new sample can be recorded in place of the undone one");
     SetWindowTextW(g_hRecName,L"Recorder capture regression");UI_FillCommandChoice(g_hRecCmdEdit,901);
     SendMessageW(g_hRecDlg,WM_COMMAND,101,0);Pump();
     int created=!g_hRecDlg && g_uiDraft.gestureCount==originalCount+1;
@@ -195,12 +209,61 @@ static void TestRecorderCaptureLifecycle(void)
         Check(g_recTotalSamples==3 && g_recSampleCounts[0]==6 &&
             g_recSamples[0][5].x==120 && g_recSamples[0][5].y==60,
             "reopening the saved gesture restores its recorded paths");
+        SendMessageW(g_hRecDlg,WM_COMMAND,105,0);SendMessageW(g_hRecDlg,WM_COMMAND,105,0);
+        Check(g_recTotalSamples==1 && g_recSampleCounts[0]==6 && !g_recSampleCounts[1] && !g_recSampleCounts[2],
+            "Undo also steps back through the samples of a saved gesture");
         SendMessageW(g_hRecDlg,WM_COMMAND,104,0);
         Check(!g_recTotalSamples && !g_recPtCount && !GetWindowTextLengthW(g_hRecChain),
             "Clear still removes completed paths and directions");
+        SendMessageW(g_hRecDlg,WM_COMMAND,105,0);
+        Check(!g_recTotalSamples,"Undo with no sample left does nothing");
         DestroyWindow(g_hRecDlg);Close();
     }
     g_cfg=original;Fixture_SaveDisk();
+}
+/* The key button of the hotkey editor waits for a shortcut only after a
+   click, and shows that it does. */
+static void TestHotkeyCapture(void)
+{
+    wchar_t text[64];
+    Open();Language(UI_LANG_CHINESE);HkDlg_Show(g_hDlg,-1);Pump();
+    GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(!g_hkCapturing && !GetPropW(g_hHkDlgHK,L"SC_SkinKeyActive") && !wcscmp(text,L"点击绑定") &&
+        SendMessageW(g_hHkDlgHK,WM_GETDLGCODE,0,0)==DLGC_BUTTON,
+        "a new hotkey invites a click and leaves Tab, Enter and Escape to the dialog");
+    SendMessageW(g_hHkDlgHK,WM_KEYDOWN,'Q',0);
+    Check(!g_hkCapVk,"keys pressed before the click are not taken as the shortcut");
+    SendMessageW(g_hHkDlg,WM_COMMAND,MAKEWPARAM(CID_HK_DLG_HK,BN_CLICKED),(LPARAM)g_hHkDlgHK);
+    GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(g_hkCapturing && GetPropW(g_hHkDlgHK,L"SC_SkinKeyActive") && !wcscmp(text,L"请按下快捷键…") &&
+        (SendMessageW(g_hHkDlgHK,WM_GETDLGCODE,0,0)&DLGC_WANTALLKEYS) && GetFocus()==g_hHkDlgHK,
+        "clicking the key button highlights it and asks for the shortcut");
+    SendMessageW(g_hHkDlgHK,WM_KEYDOWN,VK_CONTROL,0);
+    Check(g_hkCapturing && !g_hkCapVk,"a modifier alone keeps the button waiting");
+    keys[VK_CONTROL]=1;SendMessageW(g_hHkDlgHK,WM_KEYDOWN,'K',MAKELPARAM(1,0x25));keys[VK_CONTROL]=0;
+    wchar_t label[SC_LABEL_CAP];SC_WideFromUtf8(label,SC_LABEL_CAP,g_hkCapLabel);GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(!g_hkCapturing && !GetPropW(g_hHkDlgHK,L"SC_SkinKeyActive") && g_hkCapVk=='K' && g_hkCapMods==SC_MOD_CTRL &&
+        !wcsncmp(text,L"Ctrl+",5) && !wcscmp(text,label),
+        "the pressed shortcut ends the wait and is shown in place of the prompt");
+    int before=g_hkCapVk;
+    SendMessageW(g_hHkDlgHK,WM_KEYDOWN,'K',MAKELPARAM(1,0x25)|(1<<30));
+    Check((SendMessageW(g_hHkDlgHK,WM_GETDLGCODE,0,0)&DLGC_WANTALLKEYS) &&
+        !SendMessageW(g_hHkDlgHK,WM_CHAR,0x0B,MAKELPARAM(1,0x25)) && g_hkCapVk==before && !g_hkCapturing,
+        "the character and repeats of the taken key stay away from the dialog");
+    SendMessageW(g_hHkDlgHK,WM_KEYUP,'K',MAKELPARAM(1,0x25));
+    Check(SendMessageW(g_hHkDlgHK,WM_GETDLGCODE,0,0)==DLGC_BUTTON,"releasing the key returns the button to normal");
+    SendMessageW(g_hHkDlg,WM_COMMAND,MAKEWPARAM(CID_HK_DLG_HK,BN_CLICKED),(LPARAM)g_hHkDlgHK);
+    SendMessageW(g_hHkDlgHK,WM_KEYDOWN,VK_ESCAPE,0);SendMessageW(g_hHkDlgHK,WM_KEYUP,VK_ESCAPE,0);
+    GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(!g_hkCapturing && g_hkCapVk=='K' && !wcscmp(text,label) && g_hHkDlg,
+        "Escape while waiting keeps the previous shortcut and the dialog");
+    SendMessageW(g_hHkDlg,WM_COMMAND,MAKEWPARAM(CID_HK_DLG_HK,BN_CLICKED),(LPARAM)g_hHkDlgHK);
+    SetFocus(g_hHkDlgDesc);GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(!g_hkCapturing && !GetPropW(g_hHkDlgHK,L"SC_SkinKeyActive") && !wcscmp(text,label),
+        "moving to another field stops the wait");
+    SendMessageW(g_hHkDlgHK,WM_RBUTTONUP,0,0);GetWindowTextW(g_hHkDlgHK,text,64);
+    Check(!g_hkCapVk && !g_hkCapMods && !wcscmp(text,L"点击绑定"),"right-click still clears the shortcut");
+    DestroyWindow(g_hHkDlg);Close();
 }
 int main(void)
 {
@@ -215,21 +278,19 @@ int main(void)
     Check(UI_Apply(g_hDlg) && g_cfg.minGesture==144 && !startupCalls && applies==1,"successful Apply persists values without touching unchanged startup");Close();
     Open();SendDlgItemMessageW(g_hDlg,CID_AUTOSTART,BM_SETCHECK,BST_CHECKED,0);startupFail=ERROR_ACCESS_DENIED;
     Check(!UI_Apply(g_hDlg) && !g_cfg.autoStart && g_uiDraft.autoStart && startupCalls==1,"startup denial preserves live state and keeps requested draft");
-    startupFail=ERROR_CANCELLED;int savedBeforeCancel=saved;
-    Check(!UI_Apply(g_hDlg) && !g_cfg.autoStart && g_uiDraft.autoStart && saved==savedBeforeCancel &&
+    int savedBeforeFailure=saved;
+    Check(!UI_Apply(g_hDlg) && !g_cfg.autoStart && g_uiDraft.autoStart && saved==savedBeforeFailure &&
         GetPrivateProfileIntW(L"Settings",L"AutoStart",-1,ini)==0,
-        "cancelled administrator approval keeps live and persisted startup unchanged and retains the draft");
-    wchar_t cancelStatus[160];GetWindowTextW(g_hStatus,cancelStatus,160);
-    Check(!wcscmp(cancelStatus,L"Save cancelled; changes have not been applied"),"cancelled approval is distinguished from a save error in settings");
+        "a failed startup change keeps live and persisted startup unchanged and retains the draft");
     startupFail=0;saveFail=1;
     Check(!UI_Apply(g_hDlg) && !g_cfg.autoStart && startupCalls==4,"save failure reverses an already-applied startup change through the mock boundary");saveFail=0;
     Check(UI_Apply(g_hDlg) && g_cfg.autoStart && g_uiDraft.autoStart &&
-        GetPrivateProfileIntW(L"Settings",L"AutoStart",0,ini)==1,"retry after cancelled approval saves and applies the retained startup preference");
-    SendDlgItemMessageW(g_hDlg,CID_AUTOSTART,BM_SETCHECK,BST_UNCHECKED,0);startupFail=ERROR_CANCELLED;
+        GetPrivateProfileIntW(L"Settings",L"AutoStart",0,ini)==1,"retry after a failed startup change saves and applies the retained startup preference");
+    SendDlgItemMessageW(g_hDlg,CID_AUTOSTART,BM_SETCHECK,BST_UNCHECKED,0);startupFail=ERROR_ACCESS_DENIED;
     Check(!UI_Apply(g_hDlg) && g_cfg.autoStart && !g_uiDraft.autoStart &&
-        GetPrivateProfileIntW(L"Settings",L"AutoStart",0,ini)==1,"cancelled disable retains the enabled live and disk state and unchecked draft");
+        GetPrivateProfileIntW(L"Settings",L"AutoStart",0,ini)==1,"a failed disable retains the enabled live and disk state and unchecked draft");
     startupFail=0;Check(UI_Apply(g_hDlg) && !g_cfg.autoStart && !g_uiDraft.autoStart &&
-        GetPrivateProfileIntW(L"Settings",L"AutoStart",1,ini)==0,"approved disable commits the unchecked startup preference");Close();
+        GetPrivateProfileIntW(L"Settings",L"AutoStart",1,ini)==0,"a successful disable commits the unchecked startup preference");Close();
     Open();int draftB=UI_FindCommand(902);CmdDlg_Show(g_hDlg,draftB);Pump();
     Check(g_hCmdDlg && !IsWindowEnabled(g_hDlg),"command editor disables parent mutation while editing");
     Command temp=g_uiDraft.commands[draftB];g_uiDraft.commands[draftB]=g_uiDraft.commands[draftB+1];g_uiDraft.commands[draftB+1]=temp;
@@ -250,6 +311,7 @@ int main(void)
     Check(g_recPts[g_recPtCount-1].x>=0 && g_recPts[g_recPtCount-1].y>=0,"recording clamps signed coordinates when dragging outside the canvas");
     SendMessageW(g_hRecCanvas,WM_CANCELMODE,0,0);Check(!g_recording && !g_recPtCount,"lost capture cancels unfinished recording");DestroyWindow(g_hRecDlg);Close();
     TestRecorderCaptureLifecycle();
+    TestHotkeyCapture();
     Open();Language(UI_LANG_CHINESE);g_activeTab=TAB_COMMANDS;Tab_Refresh(g_hDlg);SetDlgItemTextW(g_hDlg,CID_LIST_SEARCH,L"B");
     Check(ListView_GetItemCount(g_hCmdList)==1 && UI_ListData(g_hCmdList,0)==902,"text search retains the intended command ID");
     SetWindowTextW(GetDlgItem(g_hDlg,CID_LIST_SEARCH),L"");
@@ -262,7 +324,10 @@ int main(void)
     SetDlgItemTextW(g_hDlg,3002,L"166");navigation.hwnd=GetDlgItem(g_hDlg,CID_BTN_SAVE);navigation.wParam=VK_RETURN;
     Check(UI_ProcessDialogMessage(&navigation) && g_cfg.minGesture==166,"Enter on Apply commits validated preferences");
     SetDlgItemTextW(g_hDlg,3002,L"177");navigation.hwnd=number;navigation.wParam=VK_ESCAPE;
-    Check(UI_ProcessDialogMessage(&navigation) && !g_hDlg && g_cfg.minGesture==166,"Escape closes settings and discards later draft edits");Pump();
+    int boxesBefore=boxes;closeAnswer=IDCANCEL;
+    Check(UI_ProcessDialogMessage(&navigation) && g_hDlg && boxes==boxesBefore+1,"Escape with unapplied edits asks first; Cancel keeps Settings open");
+    closeAnswer=IDOK;
+    Check(UI_ProcessDialogMessage(&navigation) && !g_hDlg && g_cfg.minGesture==166,"confirming closes Settings and discards later draft edits");Pump();
     Open();CmdDlg_Show(g_hDlg,UI_FindCommand(902));Pump();navigation.hwnd=g_hCmdDlgName;navigation.wParam=VK_ESCAPE;
     Check(UI_ProcessDialogMessage(&navigation) && !g_hCmdDlg && IsWindowEnabled(g_hDlg),"Escape closes an editor and restores its parent");Close();
 
@@ -278,7 +343,9 @@ int main(void)
     RecDlg_Show(g_hDlg,0);Pump();wchar_t directions[512];GetWindowTextW(g_hRecChain,directions,512);
     Check(!wcscmp(directions,L"↑ → ↑ ←"),"recorder shows the same readable direction arrows as its list");DestroyWindow(g_hRecDlg);Close();
 
-    /* A .lnk result's selection remains set across source filtering. */
+    /* A .lnk result's selection remains set across source filtering. Results
+       normally exist only while the scan dialog is open; allocate them here. */
+    Check(Scan_AllocateResults(),"scan results can be allocated outside the dialog lifetime");
     g_scanCount=2;g_scanFilter=0;memset(g_scanEntries,0,sizeof(ScanEntry)*2);g_scanEntries[0].source=0;g_scanEntries[0].selected=1;g_scanEntries[1].source=1;
     HWND owner=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,400,200,NULL,NULL,g_hInst,NULL);g_hScanList=CreateWindowExW(0,WC_LISTVIEWW,L"",WS_CHILD|LVS_REPORT,0,0,400,200,owner,NULL,g_hInst,NULL);ListView_SetExtendedListViewStyle(g_hScanList,LVS_EX_CHECKBOXES);
     ScanDlg_Fill();g_scanFilter=2;ScanDlg_Fill();g_scanFilter=0;ScanDlg_Fill();Check(g_scanEntries[0].selected && ListView_GetCheckState(g_hScanList,0),"scanner selection survives source filtering");DestroyWindow(owner);g_hScanList=NULL;g_scanCount=0;
@@ -290,6 +357,7 @@ int main(void)
     Check(ScanDlg_Import(g_hDlg) && g_uiDraft.commandCount==countBefore+2 && strcmp(g_uiDraft.commands[countBefore].name,g_uiDraft.commands[countBefore+1].name) && !strcmp(g_uiDraft.commands[countBefore].runPath,"original-arguments.lnk") && !strcmp(g_uiDraft.commands[countBefore+1].runPath,"different-arguments.lnk") && !g_uiDraft.commands[countBefore].activateExisting,"scanner keeps different shortcut entries and gives duplicate names distinct suffixes");
     g_scanEntries[0].added=0;g_scanEntries[1].selected=0;g_uiDraft.commandCount=MAX_COMMANDS;
     Check(!ScanDlg_Import(g_hDlg) && g_uiDraft.commandCount==MAX_COMMANDS && !g_scanEntries[0].added,"scanner reports capacity exhaustion before changing the draft");Close();g_scanCount=0;
+    Scan_FreeResults();Check(!g_scanEntries && !g_scanNameKeys && !g_scanCount,"scan results are released after use");
     wchar_t scriptDir[SC_PATH_CAP],oldScript[SC_PATH_CAP],newScript[SC_PATH_CAP];swprintf(scriptDir,SC_PATH_CAP,L"%ls\\scripts",g_exeDir);CreateDirectoryW(scriptDir,NULL);swprintf(oldScript,SC_PATH_CAP,L"%ls\\Before.ps1",scriptDir);swprintf(newScript,SC_PATH_CAP,L"%ls\\After.ps1",scriptDir);FILE *file=_wfopen(oldScript,L"wb");if(file){fputs("fixture only",file);fclose(file);}Command *script=Add(904,"Before");script->type=CMD_SCRIPT;script->locked=1;SC_Utf8FromWide(script->runPath,sizeof(script->runPath),oldScript);
     Open();SC_CopyUtf8(g_uiDraft.commands[UI_FindCommand(904)].name,SC_NAME_CAP,"After");saveFail=1;
     Check(!UI_Apply(g_hDlg) && GetFileAttributesW(oldScript)!=INVALID_FILE_ATTRIBUTES && GetFileAttributesW(newScript)==INVALID_FILE_ATTRIBUTES,"failed Apply reverses project script rename");saveFail=0;

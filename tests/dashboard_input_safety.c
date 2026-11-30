@@ -19,13 +19,17 @@ static HANDLE TestSetClip(UINT kind,HANDLE data){(void)kind;clipboard=data;retur
 #define EmptyClipboard TestEmptyClip
 #define GetClipboardData TestGetClip
 #define SetClipboardData TestSetClip
+#include "foreground_shim.h"
+#define GetForegroundWindow Shim_GetForegroundWindow
+#define SetForegroundWindow Shim_SetForegroundWindow
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
 #undef GetKeyState
 #undef GetAsyncKeyState
 static void Check(int result,const char *text){checks++;printf("%s: %s\n",result?"PASS":"FAIL",text);if(!result)failures++;}
 static void Clip(const wchar_t *text){TestEmptyClip();clipboard=GlobalAlloc(GMEM_MOVEABLE,(wcslen(text)+1)*sizeof(wchar_t));wchar_t *data=GlobalLock(clipboard);lstrcpyW(data,text);GlobalUnlock(clipboard);}
 static void Ctrl(UINT vk){keys[VK_CONTROL]=1;SendMessageW(g_hSearchEdit,WM_KEYDOWN,vk,0);keys[VK_CONTROL]=0;}
-static LRESULT CALLBACK Sink(HWND w,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_SC_DASHICONS){Dashboard_AcceptIcons();return 0;}return DefWindowProcW(w,msg,wp,lp);}
+static LRESULT CALLBACK Sink(HWND w,UINT msg,WPARAM wp,LPARAM lp){if(msg==WM_SC_DASHICONS){Dashboard_AcceptIcons();return 0;}if(msg==WM_SC_DASHRUN){Action_ExecuteCommand((int)wp);return 0;}return DefWindowProcW(w,msg,wp,lp);}
 int main(void)
 {
     g_hInst=GetModuleHandleW(NULL);INITCOMMONCONTROLSEX controls={sizeof(controls),ICC_WIN95_CLASSES};InitCommonControlsEx(&controls);WNDCLASSW wc={0};wc.lpfnWndProc=Sink;wc.hInstance=g_hInst;wc.lpszClassName=L"SC_InputSafety";RegisterClassW(&wc);g_hWnd=CreateWindowW(wc.lpszClassName,L"",WS_POPUP,0,0,0,0,NULL,NULL,g_hInst,NULL);
@@ -57,6 +61,5 @@ int main(void)
     RECT rect;GetWindowRect(g_hDash,&rect);SetWindowPos(g_hDash,NULL,rect.left,rect.top,DS(500),DS(460),SWP_NOZORDER|SWP_NOACTIVATE);Dash_Layout(g_hDash);RECT pane;GetClientRect(g_hDockPane,&pane);
     Check(g_dpStepY==DS(76) && g_dpItemH>=DS(68) && g_dockRowsVisible<g_dockTotalRows && pane.bottom>=g_dpItemH,"short window scrolls rows without shrinking icons into labels");
     SendMessageW(g_hDockPane,WM_VSCROLL,SB_LINEDOWN,0);Check(g_dockRowOffset==1,"short-window scrollbar changes visible grid rows");
-    g_cfg.dashboardCompact=1;Dashboard_ApplyLayout();Check(g_dpStepY==DS(64),"compact preference applies a deliberate smaller cell layout");
     Dashboard_Shutdown();DestroyWindow(g_hWnd);TestEmptyClip();printf("RESULT checks=%d failures=%d\n",checks,failures);return failures?1:0;
 }

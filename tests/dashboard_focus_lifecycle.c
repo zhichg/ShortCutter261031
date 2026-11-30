@@ -9,8 +9,9 @@ void Scripts_ScanAndSync(void){}
 void SC_ReportError(const wchar_t *op,DWORD err){(void)op;(void)err;errors++;}
 void Action_ExecuteCommand(int id){executed=id;visibleAtExecute=Dashboard_IsVisible();}
 static SHORT TestKey(int vk){return keys[vk]?(SHORT)0x8000:0;}
-static HWND TestForeground(void){return denyFocus?foreignWindow:GetForegroundWindow();}
-static BOOL TestSetForeground(HWND w){return denyFocus?FALSE:SetForegroundWindow(w);}
+#include "foreground_shim.h"
+static HWND TestForeground(void){return denyFocus?foreignWindow:Shim_GetForegroundWindow();}
+static BOOL TestSetForeground(HWND w){return denyFocus?FALSE:Shim_SetForegroundWindow(w);}
 static BOOL TestAttach(DWORD a,DWORD b,BOOL attach)
 {
     if(attach)attachCalls++;else detachCalls++;
@@ -22,17 +23,22 @@ static BOOL TestAttach(DWORD a,DWORD b,BOOL attach)
 #define SetForegroundWindow TestSetForeground
 #define AttachThreadInput TestAttach
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
 #undef GetKeyState
 #undef GetAsyncKeyState
 #undef GetForegroundWindow
 #undef SetForegroundWindow
 #undef AttachThreadInput
+/* The checks below ask about the foreground through the same stand-in. */
+#define GetForegroundWindow Shim_GetForegroundWindow
+#define SetForegroundWindow Shim_SetForegroundWindow
 static void Check(int result,const char *text){checks++;printf("%s: %s\n",result?"PASS":"FAIL",text);if(!result)failures++;}
 static void Pump(void){MSG m;while(PeekMessageW(&m,NULL,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}}
 static void PumpFor(DWORD duration){DWORD start=GetTickCount();do{Pump();Sleep(5);}while(GetTickCount()-start<duration);Pump();}
 static LRESULT CALLBACK Sink(HWND w,UINT message,WPARAM wp,LPARAM lp)
 {
     if(message==WM_SC_DASHICONS){Dashboard_AcceptIcons();return 0;}
+    if(message==WM_SC_DASHRUN){Action_ExecuteCommand((int)wp);return 0;}
     return DefWindowProcW(w,message,wp,lp);
 }
 static LRESULT CALLBACK ForeignProc(HWND w,UINT message,WPARAM wp,LPARAM lp)
@@ -83,8 +89,9 @@ int main(void)
     Check(Dashboard_HandleOutsideClick(Outside()) && !Dashboard_IsVisible() && !g_dashOpening,
         "outside click closes Dashboard and cancels focus retry state");
     Dashboard_Show();Pump();executed=0;Press(VK_RETURN);
+    Check(!executed && !Dashboard_IsVisible(),"Enter hides Dashboard and leaves launching until the key hook returns");Pump();
     Check(executed==91 && !visibleAtExecute && !Dashboard_IsVisible(),"reopen and Enter execute history only after hiding Dashboard");
-    Dashboard_Show();Pump();executed=0;Press(VK_SPACE);
+    Dashboard_Show();Pump();executed=0;Press(VK_SPACE);Pump();
     Check(executed==91 && !visibleAtExecute && !Dashboard_IsVisible(),"reopen and Space execute history only after hiding Dashboard");
     Dashboard_Show();Pump();Press('N');
     Check(!wcscmp(g_sbText,L"n") && GetFocus()==g_hSearchEdit,"another reopen accepts the first physical English letter immediately");
@@ -104,6 +111,20 @@ int main(void)
     Check(!Dashboard_IsVisible(),"activation moving to an unrelated window closes Dashboard");
     SetForegroundWindow(foreignWindow);SendMessageW(g_hDash,WM_SC_REFOCUS,0,0);
     Check(GetForegroundWindow()==foreignWindow && !Dashboard_IsVisible(),"stale refocus messages do not steal input from another application");
+    /* After taking the foreground through another thread's input queue the
+       Dashboard gets no WM_ACTIVATE when it loses it again. The foreground
+       window itself is watched; denyFocus makes the foreign window the one
+       Windows reports. */
+    Dashboard_Show();PumpFor(80);Dash_ForegroundMoved();
+    Check(SearchReady(),"a foreground notification while Dashboard is the foreground window changes nothing");
+    denyFocus=1;g_dashOpening=1;Dash_ForegroundMoved();
+    Check(Dashboard_IsVisible(),"a foreground change while Dashboard is still opening is left to the focus retries");
+    g_dashOpening=0;g_dockDialog++;Dash_ForegroundMoved();
+    Check(Dashboard_IsVisible(),"a foreground change while a Dashboard dialog is open keeps the launcher");g_dockDialog--;
+    Dash_ForegroundMoved();
+    Check(!Dashboard_IsVisible() && !g_dashOpening,
+        "another window becoming the foreground window closes Dashboard without any deactivation message");
+    denyFocus=0;
     denyFocus=1;int beforeErrors=errors,beforeAttach=attachCalls,beforeDetach=detachCalls;Dashboard_Show();
     Check(g_dashOpening && attachCalls>beforeAttach && detachCalls==beforeDetach,
         "failed input-queue attachment starts bounded retries without an invalid detach");

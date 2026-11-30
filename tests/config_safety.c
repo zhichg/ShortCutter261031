@@ -3,7 +3,6 @@
 #include "../src/main.h"
 #include <stdlib.h>
 #include <limits.h>
-#include <taskschd.h>
 
 AppConfig g_cfg;
 int g_enabled = 1;
@@ -24,13 +23,6 @@ void Dashboard_ClearHist(void) { }
 void Dashboard_AddHistItem(const char *s) { (void)s; }
 int Dashboard_GetDockPos(int i) { return positions[i]; }
 void Dashboard_SetDockPos(int i, int p) { positions[i] = p; }
-static int startupComCalls;
-static HRESULT startupComResult=E_ACCESSDENIED;
-static HRESULT taskLookupResult=HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),taskDeleteResult=S_OK;
-static int taskLookups,taskDeletes,elevationCalls,elevationCloses,elevationValid;
-static DWORD elevationError,elevationExitCode;
-static HRESULT elevationWaitResult=S_OK;
-static int elevationExitQueryFail;
 static int registryCalls,registryExists,registryWriteFail;
 static DWORD registryType,registrySize;
 static BYTE registryData[8192];
@@ -45,15 +37,6 @@ static LSTATUS WINAPI Fixture_RegCreate(HKEY key,LPCWSTR path,DWORD reserved,LPW
 {
     (void)reserved;(void)kind;(void)security;(void)disposition;
     return Fixture_RegOpen(key,path,options,access,out);
-}
-static LSTATUS WINAPI Fixture_RegQuery(HKEY key,LPCWSTR name,LPDWORD reserved,LPDWORD type,LPBYTE data,LPDWORD bytes)
-{
-    (void)key;(void)name;(void)reserved;registryCalls++;
-    if(!registryExists)return ERROR_FILE_NOT_FOUND;
-    if(type)*type=registryType;
-    if(data && *bytes<registrySize){*bytes=registrySize;return ERROR_MORE_DATA;}
-    if(data)memcpy(data,registryData,registrySize);
-    *bytes=registrySize;return ERROR_SUCCESS;
 }
 static LSTATUS WINAPI Fixture_RegSet(HKEY key,LPCWSTR name,DWORD reserved,DWORD type,const BYTE *data,DWORD bytes)
 {
@@ -70,101 +53,21 @@ static LSTATUS WINAPI Fixture_RegDelete(HKEY key,LPCWSTR name)
     registryExists=0;return ERROR_SUCCESS;
 }
 static LSTATUS WINAPI Fixture_RegClose(HKEY key){(void)key;registryCalls++;return ERROR_SUCCESS;}
-static HRESULT WINAPI Fixture_ComInit(LPVOID reserved, DWORD mode)
-{ (void)reserved; (void)mode; return S_OK; }
-static void WINAPI Fixture_ComUninit(void) { }
-static ULONG WINAPI Fixture_TaskRelease(IRegisteredTask *task){(void)task;return 0;}
-static ULONG WINAPI Fixture_FolderRelease(ITaskFolder *folder){(void)folder;return 0;}
-static ULONG WINAPI Fixture_ServiceRelease(ITaskService *service){(void)service;return 0;}
-static IRegisteredTaskVtbl fixtureTaskVtbl={.Release=Fixture_TaskRelease};
-static IRegisteredTask fixtureTask={.lpVtbl=&fixtureTaskVtbl};
-static HRESULT WINAPI Fixture_GetTask(ITaskFolder *folder,BSTR name,IRegisteredTask **task)
-{
-    (void)folder;taskLookups++;
-    if(wcscmp(name,L"ShortCutter"))return E_INVALIDARG;
-    *task=SUCCEEDED(taskLookupResult)?&fixtureTask:NULL;return taskLookupResult;
-}
-static HRESULT WINAPI Fixture_DeleteTask(ITaskFolder *folder,BSTR name,LONG flags)
-{
-    (void)folder;taskDeletes++;
-    return wcscmp(name,L"ShortCutter") || flags?E_INVALIDARG:taskDeleteResult;
-}
-static ITaskFolderVtbl fixtureFolderVtbl={.Release=Fixture_FolderRelease,.GetTask=Fixture_GetTask,.DeleteTask=Fixture_DeleteTask};
-static ITaskFolder fixtureFolder={.lpVtbl=&fixtureFolderVtbl};
-static HRESULT WINAPI Fixture_GetFolder(ITaskService *service,BSTR path,ITaskFolder **folder)
-{
-    (void)service;
-    if(wcscmp(path,L"\\"))return E_INVALIDARG;
-    *folder=&fixtureFolder;return S_OK;
-}
-static HRESULT WINAPI Fixture_Connect(ITaskService *service,VARIANT server,VARIANT user,VARIANT domain,VARIANT password)
-{(void)service;(void)server;(void)user;(void)domain;(void)password;return S_OK;}
-static ITaskServiceVtbl fixtureServiceVtbl={.Release=Fixture_ServiceRelease,.GetFolder=Fixture_GetFolder,.Connect=Fixture_Connect};
-static ITaskService fixtureService={.lpVtbl=&fixtureServiceVtbl};
-static HRESULT WINAPI Fixture_ComCreate(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID *out)
-{
-    (void)clsid; (void)outer; (void)context; (void)iid;
-    *out = SUCCEEDED(startupComResult)?&fixtureService:NULL;
-    startupComCalls++;
-    return startupComResult;
-}
-static UINT WINAPI Fixture_SystemDirectory(LPWSTR path,UINT count)
-{lstrcpynW(path,L"C:\\Windows\\System32",count);return (UINT)wcslen(path);}
-static BOOL WINAPI Fixture_Elevate(SHELLEXECUTEINFOW *execute)
-{
-    elevationCalls++;
-    elevationValid=!wcscmp(execute->lpFile,L"C:\\Windows\\System32\\schtasks.exe") &&
-        !wcscmp(execute->lpVerb,L"runas") && !wcscmp(execute->lpParameters,L"/Delete /TN \"\\ShortCutter\" /F") &&
-        execute->nShow==SW_HIDE && (execute->fMask&SEE_MASK_NOCLOSEPROCESS) && (execute->fMask&SEE_MASK_FLAG_NO_UI);
-    if(elevationError){SetLastError(elevationError);return FALSE;}
-    execute->hProcess=(HANDLE)(UINT_PTR)456;return TRUE;
-}
-static HRESULT WINAPI Fixture_Wait(DWORD flags,DWORD timeout,ULONG count,LPHANDLE handles,LPDWORD index)
-{
-    if(flags || timeout!=INFINITE || count!=1 || handles[0]!=(HANDLE)(UINT_PTR)456)return E_INVALIDARG;
-    *index=0;return elevationWaitResult;
-}
-static BOOL WINAPI Fixture_ExitCode(HANDLE process,LPDWORD code)
-{
-    (void)process;
-    if(elevationExitQueryFail){SetLastError(ERROR_INVALID_HANDLE);return FALSE;}
-    *code=elevationExitCode;return TRUE;
-}
-static BOOL WINAPI Fixture_CloseHandle(HANDLE process)
-{(void)process;elevationCloses++;return TRUE;}
 #define Config_AutoStart Fixture_DoNotCallAutoStart
 #define Scripts_ScanAndSync Fixture_DoNotCallScriptsScan
-#define CoInitializeEx Fixture_ComInit
-#define CoUninitialize Fixture_ComUninit
-#define CoCreateInstance Fixture_ComCreate
 #define RegOpenKeyExW Fixture_RegOpen
 #define RegCreateKeyExW Fixture_RegCreate
-#define RegQueryValueExW Fixture_RegQuery
 #define RegSetValueExW Fixture_RegSet
 #define RegDeleteValueW Fixture_RegDelete
 #define RegCloseKey Fixture_RegClose
-#define GetSystemDirectoryW Fixture_SystemDirectory
-#define ShellExecuteExW Fixture_Elevate
-#define CoWaitForMultipleHandles Fixture_Wait
-#define GetExitCodeProcess Fixture_ExitCode
-#define CloseHandle Fixture_CloseHandle
 #include "../src/config.c"
 #undef Config_AutoStart
 #undef Scripts_ScanAndSync
-#undef CoInitializeEx
-#undef CoUninitialize
-#undef CoCreateInstance
 #undef RegOpenKeyExW
 #undef RegCreateKeyExW
-#undef RegQueryValueExW
 #undef RegSetValueExW
 #undef RegDeleteValueW
 #undef RegCloseKey
-#undef GetSystemDirectoryW
-#undef ShellExecuteExW
-#undef CoWaitForMultipleHandles
-#undef GetExitCodeProcess
-#undef CloseHandle
 
 static void Check(int condition, const char *message)
 {
@@ -256,7 +159,6 @@ static void TestRoundTrip(void)
     SC_CopyUtf8(c->workingDir, sizeof(c->workingDir), "C:\\folder with spaces");
     SC_CopyUtf8(c->runPath, sizeof(c->runPath), "C:\\folder\\new\\runner.exe");
     c->activateExisting = 0; c->confirmBeforeRun = c->runAsAdmin = 1;
-    g_cfg.dashboardCompact = 1;
     g_cfg.settingsWidth=650;g_cfg.settingsHeight=500;
     g_cfg.settingsColumnWidths[0][0]=321;
     g_cfg.settingsColumnWidths[0][4]=1;
@@ -269,8 +171,8 @@ static void TestRoundTrip(void)
     Check(c && !strcmp(c->arguments, "\"C:\\folder with spaces\\input.txt\" /flag") &&
         !strcmp(c->workingDir, "C:\\folder with spaces") && !strcmp(c->runPath, "C:\\folder\\new\\runner.exe"),
         "quoted arguments, working directory and Windows paths round-trip exactly");
-    Check(c && !c->activateExisting && c->confirmBeforeRun && c->runAsAdmin && g_cfg.dashboardCompact,
-        "launch policies and compact Dashboard setting persist");
+    Check(c && !c->activateExisting && c->confirmBeforeRun && c->runAsAdmin,
+        "launch policies persist");
     Check(g_cfg.settingsWidth==650 && g_cfg.settingsHeight==500,"settings window dimensions survive configuration round-trip");
     Check(g_cfg.settingsColumnWidths[0][0]==321 && g_cfg.settingsColumnWidths[1][5]==501 &&
         g_cfg.settingsColumnWidths[2][3]==281,"command, gesture and hotkey column widths round-trip independently");
@@ -293,7 +195,7 @@ static void TestSaveFailure(void)
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     Check(lock != INVALID_HANDLE_VALUE, "fixture opened without delete sharing for replacement failure test");
     g_cfg.matchThreshold = 93;
-    Check(!Config_Save() && Config_GetLastError() != 0 && Config_GetLastErrorText()[0],
+    Check(!Config_Save() && Config_GetLastError() != 0,
         "atomic replacement failure reports an explicit Windows error");
     if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     unsigned char *after = ReadFixture(&afterLength);
@@ -310,22 +212,22 @@ static void TestSaveFailure(void)
     free(before); free(after);
 }
 
-static void TestLegacy(void)
+static void TestMinimalFile(void)
 {
     FILE *file = _wfopen(fixture, L"wb");
     wchar_t bom = 0xFEFF; fwrite(&bom, sizeof(bom), 1, file);
-    WrLine(file, L"[Commands]\r\nCount=1\r\nId0=500\r\nName0=Legacy\r\nType0=0\r\nPath0=C:\\new\\runner.exe\r\nKeys0={A}\r\nGroup0=Old\r\n");
+    WrLine(file, L"[Commands]\r\nCount=1\r\nId0=500\r\nName0=Minimal\r\nType0=0\r\nPath0=C:\\\\new\\\\runner.exe\r\nKeys0={vk41 down}{vk41 up}\r\nGroup0=Old\r\n");
     WrLine(file, L"[Hotkeys]\r\nCount=1\r\nVk0=65\r\nCmdId0=999\r\nEn0=1\r\n");
     fclose(file);
     Reload(); Command *c = Find(500);
     Check(g_cfg.settingsWidth==SC_SETTINGS_MIN_WIDTH && g_cfg.settingsHeight==SC_SETTINGS_MIN_HEIGHT,
-        "legacy INI without window dimensions keeps the default settings size");
+        "a file without window dimensions keeps the default settings size");
     Check(!g_cfg.settingsColumnWidths[0][0] && !g_cfg.settingsColumnWidths[1][5] && !g_cfg.settingsColumnWidths[2][3],
-        "legacy INI without column widths retains each list's default layout");
+        "a file without column widths retains each list's default layout");
     Check(c && !strcmp(c->runPath, "C:\\new\\runner.exe") && c->activateExisting,
-        "old INI path backslashes stay literal and activate-existing defaults on");
-    Check(g_cfg.nextCmdId > 999 && !g_cfg.hotkeys[0].enabled && !g_cfg.hotkeys[0].commandId,
-        "old orphaned reference reserves its ID before cleanup");
+        "escaped backslashes decode and activate-existing defaults on");
+    Check(!g_cfg.hotkeys[0].enabled && !g_cfg.hotkeys[0].commandId,
+        "a hotkey bound to a missing command is released and disabled");
 }
 
 static void TestStartupMocks(void)
@@ -337,80 +239,30 @@ static void TestStartupMocks(void)
     g_cfg.settingsWidth=INT_MAX;g_cfg.settingsHeight=-1;Config_Validate(&g_cfg);
     Check(g_cfg.settingsWidth==SC_SETTINGS_MIN_WIDTH && g_cfg.settingsHeight==SC_SETTINGS_MIN_HEIGHT,
         "corrupt window dimensions recover safely to defaults");
-    /* Config_Load set applied=0. Both registry and scheduler are private mocks. */
+    /* Config_Load set applied=0. The registry is a private mock. */
     int original = g_cfg.autoStart;
-    Check(Fixture_DoNotCallAutoStart(original) && startupComCalls == 0 && registryCalls==0,
-        "unchanged startup preference is idempotent without any COM/system operation");
-    Check(!Fixture_DoNotCallAutoStart(!original) && startupComCalls == 1 &&
-        Config_GetLastError() == ERROR_ACCESS_DENIED && Config_GetLastErrorText()[0],
-        "startup migration denial returns readable failure through mocked COM boundary");
-    Check(g_cfg.autoStart == original && g_autoStartApplied == original,
-        "failed startup change preserves both configured and applied state");
-    Check(!registryExists,"migration denial reverses a newly-created startup value");
-    const wchar_t oldValue[]=L"%USERPROFILE%\\legacy.exe";
-    memcpy(registryData,oldValue,sizeof(oldValue));registrySize=sizeof(oldValue);registryType=REG_EXPAND_SZ;registryExists=1;
-    Check(!Fixture_DoNotCallAutoStart(1) && registryExists && registryType==REG_EXPAND_SZ &&
-        registrySize==sizeof(oldValue) && !memcmp(registryData,oldValue,sizeof(oldValue)),
-        "migration denial restores the exact existing value and registry type");
-    int comBefore=startupComCalls;registryWriteFail=1;
-    Check(!Fixture_DoNotCallAutoStart(1) && startupComCalls==comBefore &&
-        !memcmp(registryData,oldValue,sizeof(oldValue)),
-        "failed registry write never removes the previous scheduler entry");registryWriteFail=0;
-    startupComResult=S_OK;
+    Check(Fixture_DoNotCallAutoStart(original) && registryCalls==0,
+        "unchanged startup preference is idempotent without any system operation");
+    registryWriteFail=1;
+    Check(!Fixture_DoNotCallAutoStart(!original) && Config_GetLastError()==ERROR_ACCESS_DENIED &&
+        g_cfg.autoStart==original && g_autoStartApplied==original,
+        "a denied startup change reports the error and preserves configured and applied state");
+    registryWriteFail=0;
     Check(Fixture_DoNotCallAutoStart(1) && g_cfg.autoStart==1 && g_autoStartApplied==1 &&
         registryExists && registryType==REG_SZ && ((wchar_t*)registryData)[0]==L'"',
-        "successful mocked migration records an explicitly quoted executable path");
-    Check(taskLookups==1 && !taskDeletes && !elevationCalls,
-        "an absent legacy task requires neither delete access nor elevation");
-    int callsBefore=registryCalls;comBefore=startupComCalls;
-    Check(Fixture_DoNotCallAutoStart(1) && registryCalls==callsBefore && startupComCalls==comBefore,
+        "enabling startup records an explicitly quoted executable path");
+    int callsBefore=registryCalls;
+    Check(Fixture_DoNotCallAutoStart(1) && registryCalls==callsBefore,
         "reapplying enabled startup performs no system calls");
-    BYTE enabledValue[8192];memcpy(enabledValue,registryData,registrySize);DWORD enabledSize=registrySize;
-    taskLookupResult=S_OK;taskDeleteResult=E_ACCESSDENIED;elevationError=ERROR_CANCELLED;
-    Check(!Fixture_DoNotCallAutoStart(0) && g_cfg.autoStart==1 && registryExists &&
-        registrySize==enabledSize && !memcmp(registryData,enabledValue,enabledSize) &&
-        Config_GetLastError()==ERROR_CANCELLED && elevationCalls==1 && elevationValid && !elevationCloses,
-        "cancelled legacy cleanup restores the enabled startup value and requests only the fixed Windows cleanup tool");
-    elevationError=0;elevationExitCode=1;
-    Check(!Fixture_DoNotCallAutoStart(0) && g_cfg.autoStart==1 && registryExists &&
-        Config_GetLastError()==ERROR_ACCESS_DENIED && elevationCloses==1,
-        "a failed elevated cleanup cannot report successful disable and closes its process handle");
-    elevationExitCode=0;elevationWaitResult=E_FAIL;
-    Check(!Fixture_DoNotCallAutoStart(0) && registryExists && Config_GetLastError()==(DWORD)E_FAIL && elevationCloses==2,
-        "a failed cleanup wait preserves startup state and closes its process handle");
-    elevationWaitResult=S_OK;elevationExitQueryFail=1;
-    Check(!Fixture_DoNotCallAutoStart(0) && registryExists && Config_GetLastError()==ERROR_INVALID_HANDLE && elevationCloses==3,
-        "an unreadable cleanup exit status preserves startup state");elevationExitQueryFail=0;
     Check(Fixture_DoNotCallAutoStart(0) && !g_cfg.autoStart && !g_autoStartApplied && !registryExists,
-        "approved cleanup of an administrator legacy task allows disable to complete");
-    Check(elevationValid && elevationCloses==4,"successful elevated cleanup also closes its process handle");
-    taskLookupResult=HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-    int elevationsBefore=elevationCalls;
-    Check(Fixture_DoNotCallAutoStart(1) && Fixture_DoNotCallAutoStart(0) && elevationCalls==elevationsBefore,
-        "future startup toggles need no elevation after the legacy task is gone");
-    taskLookupResult=S_OK;taskDeleteResult=S_OK;
-    Check(Fixture_DoNotCallAutoStart(1) && elevationCalls==elevationsBefore,
-        "legacy tasks removable with current permissions do not request elevation");
-    taskDeleteResult=HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE);
-    Check(!Fixture_DoNotCallAutoStart(0) && registryExists && g_cfg.autoStart==1 &&
-        Config_GetLastError()==ERROR_SERVICE_NOT_ACTIVE && elevationCalls==elevationsBefore,
-        "non-permission scheduler failures preserve startup state without requesting elevation");
-    taskDeleteResult=E_ACCESSDENIED;elevationError=ERROR_CANCELLED;
-    g_cfg.autoStart=0;g_autoStartApplied=0;registryType=REG_EXPAND_SZ;
-    memcpy(registryData,oldValue,sizeof(oldValue));registrySize=sizeof(oldValue);
-    Check(!Fixture_DoNotCallAutoStart(1) && !g_cfg.autoStart && !g_autoStartApplied && registryExists &&
-        registryType==REG_EXPAND_SZ && registrySize==sizeof(oldValue) && !memcmp(registryData,oldValue,sizeof(oldValue)),
-        "cancelled elevation on enable restores the exact prior registry value and type");
-    registryExists=0;
-    Check(!Fixture_DoNotCallAutoStart(1) && !registryExists && !g_autoStartApplied,
-        "cancelled elevation on enable removes a newly created Run value");
+        "disabling startup removes the Run value");
 }
 
 int main(void)
 {
     GetCurrentDirectoryW(SC_PATH_CAP, g_exeDir);
     swprintf(fixture, SC_PATH_CAP, L"%ls\\tests\\config-safety-%lu.ini", g_exeDir, GetCurrentProcessId());
-    TestIdAndBindings(); TestRoundTrip(); TestSaveFailure(); TestLegacy(); TestStartupMocks();
+    TestIdAndBindings(); TestRoundTrip(); TestSaveFailure(); TestMinimalFile(); TestStartupMocks();
     DeleteFileW(fixture);
     wchar_t backup[SC_PATH_CAP]; swprintf(backup, SC_PATH_CAP, L"%ls.bak", fixture); DeleteFileW(backup);
     printf("RESULT checks=%d failures=%d\n", checks, failures);

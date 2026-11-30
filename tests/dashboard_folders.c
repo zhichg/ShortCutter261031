@@ -31,7 +31,11 @@ int Gesture_Downsample(const POINT *src, int count, POINT *dst, int max, int dis
 { (void)src; (void)count; (void)dst; (void)max; (void)dist; return 0; }
 int Gesture_EncodeChain(const POINT *pts, int count, char *chain, int max)
 { (void)pts; (void)count; (void)chain; (void)max; return 0; }
+#include "foreground_shim.h"
+#define GetForegroundWindow Shim_GetForegroundWindow
+#define SetForegroundWindow Shim_SetForegroundWindow
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
 
 static void Check(int passed, const char *what)
 {
@@ -42,6 +46,7 @@ static void Check(int passed, const char *what)
 static LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_SC_DASHICONS) { Dashboard_AcceptIcons(); return 0; }
+    if (msg == WM_SC_DASHRUN) { Action_ExecuteCommand((int)wp); return 0; }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -146,7 +151,7 @@ static int SettingsTextFits(HWND control)
     int inset = 0;
     if (!wcscmp(className, L"Button")) {
         DWORD type = (DWORD)GetWindowLongPtrW(control, GWL_STYLE) & BS_TYPEMASK;
-        inset = MulDiv(type == BS_AUTOCHECKBOX ? 22 : 12, g_dpiScale, 96);
+        inset = MulDiv(type == BS_AUTOCHECKBOX ? 50 : 12, g_dpiScale, 96);
     } else if (!wcscmp(className, L"ComboBox")) {
         inset = MulDiv(32, g_dpiScale, 96);
     } else if (!wcscmp(className, L"Edit")) {
@@ -219,20 +224,21 @@ static void Capture(const wchar_t *path)
     CaptureWindow(g_hDash, path);
 }
 
-static void WriteLegacy(void)
+static void WriteFixture(void)
 {
     FILE *file = _wfopen(testIni, L"wb");
     wchar_t bom = 0xfeff, line[256];
     fwrite(&bom, sizeof(bom), 1, file);
     WrLine(file, L"[Settings]\r\nDashboardOpacity=100\r\n[Commands]\r\nCount=70\r\n");
     for (int i = 0; i < 70; i++) {
-        swprintf(line, 256, L"Id%d=%d\r\nName%d=Test %02d\r\nType%d=1\r\nKeys%d={Esc}\r\n",
+        swprintf(line, 256, L"Id%d=%d\r\nName%d=Test %02d\r\nType%d=1\r\nKeys%d={vk1B down}{vk1B up}\r\n",
                  i, i + 1, i, i + 1, i, i);
         WrLine(file, line);
     }
-    WrLine(file, L"[Dashboard]\r\nDockCount=24\r\n");
+    WrLine(file, L"[Dashboard]\r\nPageCount=1\r\nDockCount=24\r\n");
     for (int i = 0; i < 24; i++) {
-        swprintf(line, 256, L"DockCmd%d=%d\r\nDockPos%d=%d\r\n", i, i + 1, i, 23 - i);
+        swprintf(line, 256, L"DockCmd%d=%d\r\nDockPos%d=%d\r\nDockParent%d=0\r\nDockFolder%d=0\r\nDockPages%d=0\r\n",
+                 i, i + 1, i, 23 - i, i, i, i);
         WrLine(file, line);
     }
     fclose(file);
@@ -395,7 +401,7 @@ static void CALLBACK ExerciseNameDialog(HWND window, UINT msg, UINT_PTR timer, D
     if (!nameDialogStep++) {
         wchar_t label[32];
         GetWindowTextW(GetDlgItem(dialog, IDOK), label, 32);
-        Check(!wcscmp(label, L"Create"), "new-folder dialog uses Create action");
+        Check(!wcscmp(label, SC_Text(L"Create", L"创建")), "new-folder dialog uses Create action");
         CaptureWindow(dialog, L"tests\\dashboard-new-folder.bmp");
         if (themeDialogCapture) CaptureWindow(dialog, themeDialogCapture);
         SendMessageW(dialog, WM_COMMAND, IDOK, 0);
@@ -463,6 +469,7 @@ static void TestMissingCommand(void)
           "reopening never carries over stale notice or query");
     SearchBox_SetText(L"Test 01");
     SendMessageW(g_hSearchEdit, WM_KEYDOWN, VK_RETURN, 0);
+    Pump(); /* Launching waits until the key handler has returned. */
     Check(executed == 1 && !Dashboard_IsVisible(), "valid command still executes and closes Dashboard");
     executed = 0;
     Dashboard_Show();
@@ -476,8 +483,8 @@ static void TestSmoothEdges(void)
     ReleaseDC(g_hDash, windowDC);
     HBITMAP old = SelectObject(dc, bitmap);
     RECT canvas = {0, 0, 48, 48}, shape = {4, 4, 44, 44};
-    Dash_ColorRect(dc, canvas, CLR_CARD);
-    Dash_RoundFill(dc, &shape, 24, CLR_ACCENT);
+    Skin_ColorRect(dc, canvas, CLR_CARD);
+    Skin_RoundFill(dc, &shape, 24, CLR_ACCENT);
     int mixed = 0;
     for (int y = 4; y < 16; y++) for (int x = 4; x < 16; x++) {
         COLORREF pixel = GetPixel(dc, x, y);
@@ -503,104 +510,139 @@ static void TestSmoothEdges(void)
     Dashboard_Show();
 }
 
-static void TestThemes(void)
+static void ClickSettingsButton(HWND settings, int id)
+{
+    SendMessageW(settings, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(settings, id));
+    Pump();
+}
+
+static int StyleSwitchShows(HWND settings, int style)
+{
+    return SendMessageW(GetDlgItem(settings, 3036), BM_GETCHECK, 0, 0) ==
+               (style == UI_STYLE_SKY ? BST_CHECKED : BST_UNCHECKED) &&
+           SendMessageW(GetDlgItem(settings, 3049), BM_GETCHECK, 0, 0) ==
+               (style == UI_STYLE_POP ? BST_CHECKED : BST_UNCHECKED);
+}
+
+static int WaitForIcons(void)
+{
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        Pump();
+        int ready = 1;
+        for (int i = 0; i < g_cfg.dockCount; i++) if (!g_hDockIcons[i]) ready = 0;
+        if (ready) return 1;
+        if (GetTickCount64() >= deadline) return 0;
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+    }
+}
+
+static void TestStyles(void)
 {
     static AppConfig saved;
     saved = g_cfg;
     HWND dashboard = g_hDash;
-    HFONT font = g_hSearchFont;
-    DWORD generation = g_iconRequest.generation;
     SearchBox_SetText(L"Test 01");
     Dash_SetDockView(0, 1);
     /* Startup icon extraction runs concurrently and also creates GDI objects;
-       let it settle before measuring resources owned by theme switching. */
-    ULONGLONG deadline = GetTickCount64() + 5000;
-    int iconsReady = 0;
-    while (GetTickCount64() < deadline) {
-        Pump();
-        iconsReady = 1;
-        for (int i = 0; i < g_cfg.dockCount; i++) if (!g_hDockIcons[i]) iconsReady = 0;
-        if (iconsReady) break;
-        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
-    }
-    Check(iconsReady, "startup icons settle before measuring theme resource usage");
-    /* Include each palette's first repaint before measuring steady resource
-       usage, then compare the same theme after 60 more switches. */
-    for (int i = 0; i < DASH_THEME_COUNT; i++) {
-        g_cfg.dashboardTheme = i;
-        Dashboard_ApplyTheme();
-    }
+       let it settle before measuring resources owned by style switching. */
+    Check(WaitForIcons(), "startup icons settle before measuring style resource usage");
+    RECT skyRect, popRect;
+    g_cfg.uiStyle = UI_STYLE_SKY;
+    Dashboard_ApplyTheme();
+    WaitForIcons();
+    GetWindowRect(g_hDash, &skyRect);
+    int skyIcon = g_iconRequest.size;
+    g_cfg.uiStyle = UI_STYLE_POP;
+    Dashboard_ApplyTheme();
+    Check(WaitForIcons(), "Pop icons are extracted again at plate size");
+    GetWindowRect(g_hDash, &popRect);
+    Check(g_skin == Skin_Get(UI_STYLE_POP) && g_skin->pop &&
+          popRect.bottom - popRect.top > skyRect.bottom - skyRect.top &&
+          g_iconRequest.size < skyIcon,
+          "Pop restyles the open Dashboard with taller shortcut rows and plate-sized icons");
+    Check(g_hDash == dashboard && !wcscmp(g_sbText, L"Test 01") && g_dockPage == 1,
+          "style changes keep the window, search text and shortcut page");
+    g_cfg.uiStyle = UI_STYLE_SKY;
+    Dashboard_ApplyTheme();
+    WaitForIcons();
     DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     for (int i = 0; i < 60; i++) {
-        g_cfg.dashboardTheme = i % DASH_THEME_COUNT;
+        g_cfg.uiStyle = i % 2 ? UI_STYLE_SKY : UI_STYLE_POP;
         Dashboard_ApplyTheme();
     }
-    Check(g_hDash == dashboard && g_hSearchFont == font &&
-          g_iconRequest.generation == generation && !wcscmp(g_sbText, L"Test 01") && g_dockPage == 1,
-          "theme changes preserve the window, fonts, icon cache, search and page");
+    WaitForIcons();
     DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-    printf("Theme GDI resources: %lu -> %lu\n", (unsigned long)before, (unsigned long)after);
-    Check(after == before,
-          "60 theme changes do not leak drawing resources");
+    printf("Style GDI resources: %lu -> %lu\n", (unsigned long)before, (unsigned long)after);
+    Check(g_skin == Skin_Get(UI_STYLE_SKY) && after == before,
+          "60 style changes do not leak drawing resources");
+    Check(g_hDash == dashboard && !wcscmp(g_sbText, L"Test 01") && g_dockPage == 1,
+          "repeated style changes keep the window, search text and shortcut page");
     Dashboard_Close();
-    UI_Show(NULL);
+    UI_Show();
     HWND settings = FindWindowW(L"ShortCutterSettings", NULL);
-    SelectSettingsTab(settings, 1);
-    HWND combo = GetDlgItem(settings, 3036);
-    Check(settings && combo && SendMessageW(combo, CB_GETCOUNT, 0, 0) == 3,
-          "Dashboard settings exposes exactly Black, White and Gray");
-    RECT themeRect, saveRect;
-    GetWindowRect(combo, &themeRect);
+    SelectSettingsTab(settings, 0);
+    HWND sky = GetDlgItem(settings, 3036), pop = GetDlgItem(settings, 3049);
+    Check(settings && sky && pop && StyleSwitchShows(settings, UI_STYLE_SKY),
+          "General settings offer a Sky | Pop switch with the saved style pressed");
+    RECT styleRect, saveRect;
+    GetWindowRect(pop, &styleRect);
     GetWindowRect(GetDlgItem(settings, 4000), &saveRect);
-    Check(themeRect.bottom < saveRect.top && IsWindowVisible(combo),
-          "theme selector fits above Save & Apply without overlap");
-    const int themeIds[] = {DASH_THEME_BLACK, DASH_THEME_WHITE, DASH_THEME_GRAY};
-    for (int row = 0; row < 3; row++) {
-        SendMessageW(combo, CB_SETCURSEL, row, 0);
-        SendMessageW(settings, WM_COMMAND, MAKEWPARAM(3036, CBN_SELCHANGE), (LPARAM)combo);
-        Check(g_dashPalette == &g_dashPalettes[g_cfg.dashboardTheme],
-              "selecting a theme previews the draft without changing the running Dashboard");
+    Check(styleRect.bottom < saveRect.top && IsWindowVisible(sky) && IsWindowVisible(pop),
+          "style switch fits above Save & Apply without overlap");
+    const int styles[] = {UI_STYLE_POP, UI_STYLE_SKY, UI_STYLE_POP};
+    for (int i = 0; i < 3; i++) {
+        ClickSettingsButton(settings, styles[i] == UI_STYLE_POP ? 3049 : 3036);
+        Check(StyleSwitchShows(settings, styles[i]) && g_skin == Skin_Get(g_cfg.uiStyle),
+              "choosing a style changes only the Settings draft until Save & Apply");
         SendMessageW(settings, WM_COMMAND, MAKEWPARAM(4000, BN_CLICKED), 0);
         Pump();
+        Check(g_skin == Skin_Get(styles[i]), "Save & Apply restyles the Dashboard");
         Config_SetDefaults();
         Config_Load();
-        Check(g_cfg.dashboardTheme == themeIds[row] && g_cfg.dashboardOpacity == saved.dashboardOpacity,
-              "Save & Apply persists each theme while preserving opacity");
+        Check(g_cfg.uiStyle == styles[i] && g_cfg.dashboardOpacity == saved.dashboardOpacity &&
+              (int)GetPrivateProfileIntW(L"Settings", L"UiStyle", -1, testIni) == styles[i],
+              "Save & Apply persists each style while preserving opacity");
     }
     Check(applySideEffects == 0, "unchanged startup settings never trigger system actions");
     SelectSettingsTab(settings, 2);
-    Check(!IsWindowVisible(combo) && !IsWindowVisible(GetDlgItem(settings, 3037)),
-          "theme selector and label hide on other Settings tabs");
+    Check(!IsWindowVisible(sky) && !IsWindowVisible(pop) && !IsWindowVisible(GetDlgItem(settings, 3037)),
+          "style switch and label hide on other Settings tabs");
     DestroyWindow(settings);
-    WritePrivateProfileStringW(L"Settings", L"DashboardTheme", L"999", testIni);
+    WritePrivateProfileStringW(L"Settings", L"UiStyle", L"999", testIni);
     Config_Load();
-    Check(g_cfg.dashboardTheme == DASH_THEME_WHITE, "invalid persisted theme recovers to White");
+    Check(g_cfg.uiStyle == UI_STYLE_SKY, "invalid persisted style recovers to Sky");
+    WritePrivateProfileStringW(L"Settings", L"UiStyle", NULL, testIni);
+    Config_Load();
+    Check(g_cfg.uiStyle == UI_STYLE_SKY, "a configuration without UiStyle opens in Sky");
+    g_cfg = saved;
+    g_cfg.uiStyle = UI_STYLE_POP;
+    Config_Save();
+    Dashboard_ApplyTheme();
+    UI_Show();
+    settings = FindWindowW(L"ShortCutterSettings", NULL);
+    SelectSettingsTab(settings, 0);
+    Check(StyleSwitchShows(settings, UI_STYLE_POP), "reopening Settings shows the saved style");
+    CaptureWindow(settings, L"tests\\dashboard-style-settings.bmp");
+    DestroyWindow(settings);
     g_cfg = saved;
     Config_Save();
     Dashboard_ApplyTheme();
-    UI_Show(NULL);
-    settings = FindWindowW(L"ShortCutterSettings", NULL);
-    SelectSettingsTab(settings, 1);
-    combo = GetDlgItem(settings, 3036);
-    LRESULT row = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    Check(SendMessageW(combo, CB_GETITEMDATA, row, 0) == saved.dashboardTheme,
-          "reopening Settings restores the selected theme");
-    CaptureWindow(settings, L"tests\\dashboard-theme-settings.bmp");
-    DestroyWindow(settings);
     int savedDpi = g_dpiScale;
     const int testDpis[] = {96, 144, 192};
     for (int i = 0; i < 3; i++) {
         g_dpiScale = testDpis[i];
-        UI_Show(NULL);
+        UI_Show();
         settings = FindWindowW(L"ShortCutterSettings", NULL);
-        SelectSettingsTab(settings, 1);
+        SelectSettingsTab(settings, 0);
         HWND label = GetDlgItem(settings, 3037);
         HWND opacityLabel = GetDlgItem(settings, 3035);
-        GetWindowRect(GetDlgItem(settings, 3036), &themeRect);
+        GetWindowRect(GetDlgItem(settings, 3049), &styleRect);
         GetWindowRect(GetDlgItem(settings, 4000), &saveRect);
         Check(SettingsTextFits(label) && SettingsTextFits(opacityLabel) &&
-              themeRect.bottom < saveRect.top,
-              "Dashboard settings labels and theme selector fit at 100%, 150% and 200% scaling");
+              SettingsTextFits(GetDlgItem(settings, 3036)) && SettingsTextFits(GetDlgItem(settings, 3049)) &&
+              styleRect.bottom < saveRect.top,
+              "style and opacity labels and the style switch fit at 100%, 150% and 200% scaling");
         DestroyWindow(settings);
     }
     g_dpiScale = savedDpi;
@@ -620,7 +662,7 @@ static void TestQuickInputSettings(void)
         g_dpiScale = dpis[i];
         g_cfg.dashboardQuickInput = 0;
         g_cfg.dashboardQuickDesktop = g_cfg.dashboardQuickExplorer = 1;
-        UI_Show(NULL);
+        UI_Show();
         HWND settings = FindWindowW(L"ShortCutterSettings",NULL);
         SelectSettingsTab(settings, 1);
         HWND master = GetDlgItem(settings,3038);
@@ -659,7 +701,7 @@ static void TestQuickInputSettings(void)
             CaptureWindow(settings,L"tests\\dashboard-quick-input-settings.bmp");
         }
         DestroyWindow(settings);
-        UI_Show(NULL);
+        UI_Show();
         settings = FindWindowW(L"ShortCutterSettings",NULL);
         SelectSettingsTab(settings, 1);
         Check(SendMessageW(GetDlgItem(settings,3038),BM_GETCHECK,0,0) == BST_CHECKED &&
@@ -767,7 +809,7 @@ static void TestLanguageSettings(void)
     SearchBox_SetText(L"Test");
     HWND dashboard = g_hDash;
     DWORD iconGeneration = g_iconRequest.generation;
-    UI_Show(NULL);
+    UI_Show();
     HWND settings = FindWindowW(L"ShortCutterSettings", NULL);
     HWND language = GetDlgItem(settings, 3047);
     wchar_t firstChoice[32], secondChoice[32];
@@ -784,7 +826,7 @@ static void TestLanguageSettings(void)
     SetWindowTextW(GetDlgItem(settings, 3003), L"81");
     SetWindowTextW(GetDlgItem(settings, 3023), L"6");
     SetSettingsCombo(settings, 3001, 0);
-    SetSettingsCombo(settings, 3036, 2); /* Gray */
+    ClickSettingsButton(settings, 3049); /* Pop */
     SendMessageW(GetDlgItem(settings, 3033), TBM_SETPOS, TRUE, 76);
     SendMessageW(GetDlgItem(settings, 3004), BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageW(GetDlgItem(settings, 3005), BM_SETCHECK, BST_UNCHECKED, 0);
@@ -810,7 +852,7 @@ static void TestLanguageSettings(void)
     const int languages[] = {UI_LANG_CHINESE, UI_LANG_ENGLISH, UI_LANG_CHINESE, UI_LANG_ENGLISH, UI_LANG_CHINESE};
     const wchar_t *tabNames[] = {L"General", L"Dashboard", L"Commands", L"Gestures", L"Hotkeys"};
     const wchar_t *chineseTabs[] = {L"常规", L"仪表盘", L"命令", L"手势", L"热键"};
-    const int pageIds[] = {3047, 3036, 2100, 2200, 2300};
+    const int pageIds[] = {3047, 3033, 2100, 2200, 2300};
     int translates = 1, preserves = 1;
     for (int page = 0; page < 5; page++) {
         SelectSettingsTab(settings, page);
@@ -820,7 +862,7 @@ static void TestLanguageSettings(void)
             LocalizedControlPair(GetDlgItem(settings, 3046), L"Language:", L"语言：") &&
             LocalizedControlPair(GetDlgItem(settings, 3050), L"Preferences", L"常规选项") &&
             LocalizedControl(GetDlgItem(settings, 3012), L"Mouse button:") &&
-            LocalizedControl(GetDlgItem(settings, 3037), L"Theme:") &&
+            LocalizedControlPair(GetDlgItem(settings, 3037), L"Style:", L"界面风格：") &&
             LocalizedControl(GetDlgItem(settings, 3038), L"Type letters to open Dashboard") &&
             LocalizedControl(GetDlgItem(settings, 2101), L"New...") &&
             LocalizedControl(GetDlgItem(settings, 2201), L"Record...") &&
@@ -833,10 +875,8 @@ static void TestLanguageSettings(void)
             SendMessageW(GetDlgItem(settings, 2000), TCM_GETITEMW, tabIndex, (LPARAM)&item);
             translates &= !wcscmp(text, UI_GetLanguage() == UI_LANG_CHINESE ? chineseTabs[tabIndex] : tabNames[tabIndex]);
         }
-        const wchar_t *themes[] = {L"Black", L"White", L"Gray"};
-        const wchar_t *chineseThemes[] = {L"黑色", L"白色", L"灰色"};
-        for (int row = 0; row < 3; row++)
-            translates &= LocalizedComboPair(GetDlgItem(settings, 3036), row, themes[row], chineseThemes[row]);
+        translates &= LocalizedControlPair(GetDlgItem(settings, 3036), L"Sky", L"晴空") &&
+            LocalizedControlPair(GetDlgItem(settings, 3049), L"Pop", L"波普");
         translates &= LocalizedComboPair(GetDlgItem(settings, 3001), 0, L"Right Button", L"右键") &&
             LocalizedComboPair(GetDlgItem(settings, 3001), 1, L"Middle Button", L"中键") &&
             LocalizedComboPair(GetDlgItem(settings, 5002), 0, L"All", L"全部") &&
@@ -870,7 +910,7 @@ static void TestLanguageSettings(void)
             WindowTextIs(GetDlgItem(settings, 3003), L"81") &&
             WindowTextIs(GetDlgItem(settings, 3023), L"6") &&
             SendMessageW(GetDlgItem(settings, 3001), CB_GETCURSEL, 0, 0) == 0 &&
-            SendMessageW(GetDlgItem(settings, 3036), CB_GETCURSEL, 0, 0) == 2 &&
+            StyleSwitchShows(settings, UI_STYLE_POP) &&
             SendMessageW(GetDlgItem(settings, 3033), TBM_GETPOS, 0, 0) == 76 &&
             SendMessageW(GetDlgItem(settings, 3004), BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
             SendMessageW(GetDlgItem(settings, 3005), BM_GETCHECK, 0, 0) == BST_UNCHECKED &&
@@ -887,7 +927,7 @@ static void TestLanguageSettings(void)
             printf("Language preservation details: page=%d active=%d visible=%d; combo=%ld,%ld; filters=%ld,%ld,%ld; lists=%d,%d,%d; dashboard=%d generation=%lu/%lu search=%ls\n",
                 page, TabCtrl_GetCurSel(GetDlgItem(settings, 2000)), IsWindowVisible(GetDlgItem(settings,pageIds[page])),
                 (long)SendMessageW(GetDlgItem(settings,3001),CB_GETCURSEL,0,0),
-                (long)SendMessageW(GetDlgItem(settings,3036),CB_GETCURSEL,0,0),
+                (long)SendMessageW(GetDlgItem(settings,3049),BM_GETCHECK,0,0),
                 (long)SendMessageW(GetDlgItem(settings,5002),CB_GETCURSEL,0,0),
                 (long)SendMessageW(GetDlgItem(settings,5008),CB_GETCURSEL,0,0),
                 (long)SendMessageW(GetDlgItem(settings,5007),CB_GETCURSEL,0,0),
@@ -914,11 +954,11 @@ static void TestLanguageSettings(void)
               (int)GetPrivateProfileIntW(L"Settings", L"UILanguage", -1, testIni) == targetLanguage &&
               g_cfg.minGesture == 142 && g_cfg.matchThreshold == 81 && g_cfg.trailGlowWidth == 6 &&
               g_cfg.mouseButton == 1 && !g_cfg.trailEnabled && !g_cfg.zoneLinesEnabled &&
-              g_cfg.dashboardTheme == DASH_THEME_GRAY && g_cfg.dashboardOpacity == 76 &&
+              g_cfg.uiStyle == UI_STYLE_POP && g_cfg.dashboardOpacity == 76 &&
               g_cfg.dashboardQuickInput && !g_cfg.dashboardQuickDesktop && g_cfg.dashboardQuickExplorer,
               "Save & Apply persists each language and the unsaved edits from every settings page");
         DestroyWindow(settings);
-        UI_Show(NULL);
+        UI_Show();
         settings = FindWindowW(L"ShortCutterSettings", NULL);
         HWND reopened = GetDlgItem(settings, 3047);
         LRESULT row = SendMessageW(reopened, CB_GETCURSEL, 0, 0);
@@ -956,8 +996,8 @@ static void TestSettingsLayout(void)
     Dashboard_Close();
     const int general[] = {2550,2700,3001,3002,3003,3004,3005,3010,3011,3012,3013,
         3020,3021,3022,3023,3024,3025,3026,3028,3029,3030,3031,3032,
-        3042,3043,3044,3046,3047,3050,3051,3052};
-    const int dashboard[] = {3033,3034,3035,3036,3037,3038,3039,3040,3041,3045,3053,3054};
+        3036,3037,3042,3043,3044,3046,3047,3049,3050,3051,3052};
+    const int dashboard[] = {3033,3034,3035,3038,3039,3040,3041,3045,3053,3054};
     const int commands[] = {5005,5002,5009,5008,2100,2101,2102,2103,2104};
     const int gestures[] = {5006,5007,2200,2201,2202,2203};
     const int hotkeys[] = {2300,2301,2302,2303};
@@ -972,7 +1012,7 @@ static void TestSettingsLayout(void)
     g_cfg.uiLanguage = language;
     for (int d = 0; d < 3; d++) {
         g_dpiScale = dpis[d];
-        UI_Show(NULL);
+        UI_Show();
         HWND settings = FindWindowW(L"ShortCutterSettings", NULL);
         HWND tab = GetDlgItem(settings, 2000);
         Check(TabCtrl_GetItemCount(tab) == 5,
@@ -995,10 +1035,12 @@ static void TestSettingsLayout(void)
         }
         SelectObject(tabDc,oldFont); ReleaseDC(tab,tabDc);
         Check(headersFit,"all five tab titles fit on one header row at every scale");
-        RECT panel;
-        GetClientRect(tab, &panel);
-        TabCtrl_AdjustRect(tab, FALSE, &panel);
-        MapWindowPoints(tab, settings, (POINT *)&panel, 2);
+        RECT panel, strip, footer;
+        GetWindowRect(tab, &strip);
+        GetWindowRect(GetDlgItem(settings, 4000), &footer);
+        MapWindowPoints(NULL, settings, (POINT *)&strip, 2);
+        MapWindowPoints(NULL, settings, (POINT *)&footer, 2);
+        SetRect(&panel, strip.left, strip.bottom, strip.right, footer.top);
         int allFit = 1, correctVisibility = 1;
         for (int page = 0; page < 5; page++) {
             SelectSettingsTab(settings, page);
@@ -1083,6 +1125,84 @@ static void TestSettingsLayout(void)
     Dashboard_Show();
 }
 
+/* Preview helpers: dialogs are captured while open; popup menus are
+   captured from the screen from inside their modal loop. */
+static void SaveScreenRect(RECT rect, const wchar_t *path)
+{
+    int width = rect.right - rect.left, height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) return;
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void *pixels;
+    HDC dc = CreateCompatibleDC(NULL), screen = GetDC(NULL);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
+    HBITMAP old = SelectObject(dc, bitmap);
+    BitBlt(dc, 0, 0, width, height, screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+    BITMAPFILEHEADER header = {0};
+    header.bfType = 0x4d42;
+    header.bfOffBits = sizeof(header) + sizeof(info.bmiHeader);
+    header.bfSize = header.bfOffBits + width * height * 4;
+    FILE *file = _wfopen(path, L"wb");
+    if (file) {
+        fwrite(&header, sizeof(header), 1, file);
+        fwrite(&info.bmiHeader, sizeof(info.bmiHeader), 1, file);
+        fwrite(pixels, width * height * 4, 1, file);
+        fclose(file);
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+}
+
+static const wchar_t *menuCapturePath;
+static int menuCaptureStep;
+static void CALLBACK CaptureOpenMenu(HWND window, UINT msg, UINT_PTR timer, DWORD time)
+{
+    (void)window; (void)msg; (void)time;
+    HWND menu = FindWindowW(L"#32768", NULL);
+    if (menu && menuCaptureStep++ == 0) {
+        /* Point at the first item so the capture shows the highlight. */
+        PostMessageW(menu, WM_KEYDOWN, VK_DOWN, 0);
+        return;
+    }
+    KillTimer(NULL, timer);
+    if (menu && menuCapturePath) {
+        RECT rect;
+        GetWindowRect(menu, &rect);
+        InflateRect(&rect, 8, 8);
+        SaveScreenRect(rect, menuCapturePath);
+    }
+    EndMenu();
+}
+
+static void CaptureDialog(HWND settings, int command, const wchar_t *className,
+                          const wchar_t *style, const wchar_t *name, DWORD settle)
+{
+    SendMessageW(settings, WM_COMMAND, MAKEWPARAM(command, BN_CLICKED), 0);
+    ULONGLONG until = GetTickCount64() + settle;
+    while (GetTickCount64() < until) {
+        Pump();
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
+    }
+    HWND dialog = FindWindowW(className, NULL);
+    if (!dialog) {
+        printf("Preview could not open %ls\n", name);
+        return;
+    }
+    wchar_t path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"tests\\dialog-%ls-%ls.bmp", style, name);
+    CaptureWindow(dialog, path);
+    DestroyWindow(dialog);
+    Pump();
+}
+
 static int Preview(void)
 {
     /* Work on a copy, including any normalization saves made by Dashboard. */
@@ -1117,7 +1237,7 @@ static int Preview(void)
     HDC desktopDC = GetDC(NULL);
     g_dpiScale = GetDeviceCaps(desktopDC, LOGPIXELSX);
     ReleaseDC(NULL, desktopDC);
-    UI_Show(NULL);
+    UI_Show();
     HWND settings = FindWindowW(L"ShortCutterSettings", NULL);
     const wchar_t *settingsCaptures[] = {L"tests\\settings-layout-general.bmp",L"tests\\settings-layout-dashboard.bmp",
         L"tests\\settings-layout-commands.bmp",L"tests\\settings-layout-gestures.bmp",L"tests\\settings-layout-hotkeys.bmp"};
@@ -1125,6 +1245,41 @@ static int Preview(void)
         SelectSettingsTab(settings,page);
         CaptureWindow(settings,settingsCaptures[page]);
     }
+    /* Every page in both interface styles; the style switch previews the
+       draft without saving. */
+    const wchar_t *styleNames[] = {L"sky", L"pop"};
+    const int previewLists[] = {2100, 2200, 2300};
+    for (int i = 0; i < 3; i++)
+        ListView_SetItemState(GetDlgItem(settings, previewLists[i]), 0, LVIS_SELECTED | LVIS_FOCUSED,
+                              LVIS_SELECTED | LVIS_FOCUSED);
+    const wchar_t *stylePages[] = {L"general", L"dashboard", L"commands", L"gestures", L"hotkeys"};
+    for (int style = 0; style < UI_STYLE_COUNT; style++) {
+        SendMessageW(settings, WM_COMMAND, MAKEWPARAM(style == UI_STYLE_POP ? 3049 : 3036, BN_CLICKED),
+                     (LPARAM)GetDlgItem(settings, style == UI_STYLE_POP ? 3049 : 3036));
+        for (int page = 0; page < 5; page++) {
+            wchar_t path[MAX_PATH];
+            swprintf(path, MAX_PATH, L"tests\\settings-%ls-%ls.bmp", styleNames[style], stylePages[page]);
+            SelectSettingsTab(settings, page);
+            CaptureWindow(settings, path);
+        }
+        /* The details field with nothing selected shows its hint. */
+        ListView_SetItemState(GetDlgItem(settings, 2100), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+        SelectSettingsTab(settings, 2);
+        wchar_t emptyPath[MAX_PATH];
+        swprintf(emptyPath, MAX_PATH, L"tests\\settings-%ls-commands-empty.bmp", styleNames[style]);
+        CaptureWindow(settings, emptyPath);
+        ListView_SetItemState(GetDlgItem(settings, 2100), 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        SelectSettingsTab(settings, 2);
+        CaptureDialog(settings, 2102, L"SC_CmdDlg", styleNames[style], L"command", 300);
+        SelectSettingsTab(settings, 3);
+        CaptureDialog(settings, 2202, L"SC_RecDlg", styleNames[style], L"gesture", 300);
+        SelectSettingsTab(settings, 4);
+        CaptureDialog(settings, 2302, L"SC_HkDlg", styleNames[style], L"hotkey", 300);
+        SelectSettingsTab(settings, 2);
+        CaptureDialog(settings, 2104, L"SC_ScanDlg", styleNames[style], L"scan", 2500);
+        CaptureDialog(settings, 5001, L"SC_HelpDlg", styleNames[style], L"help", 300);
+    }
+    SendMessageW(settings, WM_COMMAND, MAKEWPARAM(3036, BN_CLICKED), (LPARAM)GetDlgItem(settings, 3036));
     SelectSettingsTab(settings,1);
     CaptureWindow(settings, L"tests\\dashboard-theme-settings.bmp");
     const wchar_t *languageNames[] = {L"en", L"zh"};
@@ -1161,16 +1316,22 @@ static int Preview(void)
     Capture(L"tests\\dashboard-missing-command.bmp");
     SearchBox_SetText(L"");
     TestNameDialog();
-    const wchar_t *homePaths[] = {L"tests\\dashboard-theme-white.bmp",
-        L"tests\\dashboard-theme-black.bmp", L"tests\\dashboard-theme-gray.bmp"};
-    const wchar_t *dialogPaths[] = {L"tests\\dashboard-folder-white.bmp",
-        L"tests\\dashboard-folder-black.bmp", L"tests\\dashboard-folder-gray.bmp"};
-    for (int theme = 0; theme < DASH_THEME_COUNT; theme++) {
-        g_cfg.dashboardTheme = theme;
+    const wchar_t *homePaths[] = {L"tests\\dashboard-style-sky.bmp", L"tests\\dashboard-style-pop.bmp"};
+    const wchar_t *dialogPaths[] = {L"tests\\dashboard-folder-sky.bmp", L"tests\\dashboard-folder-pop.bmp"};
+    for (int style = 0; style < UI_STYLE_COUNT; style++) {
+        g_cfg.uiStyle = style;
         Dashboard_ApplyTheme();
+        WaitForIcons();
         Dash_SetDockView(0, 0);
-        Capture(homePaths[theme]);
-        themeDialogCapture = dialogPaths[theme];
+        Capture(homePaths[style]);
+        wchar_t menuPath[MAX_PATH];
+        swprintf(menuPath, MAX_PATH, L"tests\\menu-%ls-add.bmp", style == UI_STYLE_POP ? L"pop" : L"sky");
+        menuCapturePath = menuPath;
+        menuCaptureStep = 0;
+        SetTimer(NULL, 0, 300, CaptureOpenMenu);
+        SendMessageW(g_hDash, WM_COMMAND, DID_DOCK_ADD, 0);
+        Pump();
+        themeDialogCapture = dialogPaths[style];
         TestNameDialog();
     }
     themeDialogCapture = NULL;
@@ -1198,16 +1359,16 @@ int main(int argc, char **argv)
     lstrcpyW(testIni, g_exeDir);
     lstrcatW(testIni, L"\\tests\\dashboard-test.ini");
     if (argc > 1 && !strcmp(argv[1], "--preview")) return Preview();
-    WriteLegacy();
+    WriteFixture();
     Config_SetDefaults();
     Config_Load();
-    Check(g_cfg.dashboardTheme == DASH_THEME_WHITE, "legacy configuration defaults to White theme");
-    Check(g_cfg.uiLanguage == UI_LANG_ENGLISH, "legacy configuration defaults to English when UILanguage is absent");
-    Check(!Dash_ValidateDockConfig(), "legacy 24-slot config needs no layout repair");
-    int legacy = g_cfg.dockCount == 24 && g_cfg.dockPageCount == 1;
+    Check(g_cfg.uiStyle == UI_STYLE_SKY, "configuration without UiStyle opens in the Sky style");
+    Check(g_cfg.uiLanguage == UI_LANG_ENGLISH, "configuration without UILanguage opens in English");
+    Check(!Dash_ValidateDockConfig(), "saved 24-shortcut layout needs no repair");
+    int layout = g_cfg.dockCount == 24 && g_cfg.dockPageCount == 1;
     for (int i = 0; i < 24; i++)
-        legacy &= g_dockPos[i] == 23 - i && !g_cfg.dockItems[i].parentFolderId;
-    Check(legacy, "legacy shortcut order and empty slots remain on home page one");
+        layout &= g_dockPos[i] == 23 - i && !g_cfg.dockItems[i].parentFolderId;
+    Check(layout, "saved shortcut order and empty slots load on home page one");
     for (int i = 24; i < 50; i++) AppendCommand(i + 1, 0, 0);
     Check(g_cfg.dockCount == 50 && Dock_PageCount(0) == 3,
           "adding more than 24 shortcuts automatically expands pages");
@@ -1235,31 +1396,19 @@ int main(int argc, char **argv)
     Dashboard_Show();
     wchar_t addLabel[16];
     TestSmoothEdges();
-    TestThemes();
+    TestStyles();
     TestQuickInputSettings();
     TestLanguageSettings();
     TestSettingsLayout();
     GetWindowTextW(g_hDockAdd, addLabel, 16);
     Check(wcscmp(addLabel, L"Add") == 0, "Add button has no leading plus sign");
-    SearchBox_SetText(L"input");
-    Check(Dash_CommandIdByName("input") == CMDID_NONE &&
-          SendMessageW(g_hHistList, LB_GETCOUNT, 0, 0) == 0,
-          "retired input command is absent from search and name resolution");
-    SearchBox_SetText(L"popup");
-    Check(Dash_CommandIdByName("popup") == CMDID_NONE &&
-          SendMessageW(g_hHistList, LB_GETCOUNT, 0, 0) == 0,
-          "retired popup alias is absent from search and name resolution");
     Dashboard_ClearHist();
-    Dashboard_AddHistItem("input");
-    Dashboard_AddHistItem("popup");
+    Dashboard_AddHistItem("Removed command");
     Dashboard_AddHistItem("Test 01");
     SearchBox_SetText(L"");
     Check(SendMessageW(g_hHistList, LB_GETCOUNT, 0, 0) == 1 &&
           (int)SendMessageW(g_hHistList, LB_GETITEMDATA, 0, 0) == 1,
-          "legacy history hides retired aliases while preserving usable command history");
-    Check(Dash_CommandIdByName("db") == CMDID_DASHBOARD &&
-          Dash_CommandIdByName("settings") == CMDID_SETTINGS,
-          "Dashboard and Settings builtin commands remain available");
+          "history hides names that no longer match a command and keeps the rest");
     Dashboard_ClearHist();
     SearchBox_SetText(L"");
     TestMissingCommand();
@@ -1399,7 +1548,8 @@ int main(int argc, char **argv)
     return failures ? 1 : 0;
 }
 
-void Gesture_Cancel(void){}
+void Gesture_SetSuspended(int suspended){(void)suspended;}
+void Gesture_DiscardPendingEvents(void){}
 void QuickInput_Cancel(void){}
 const wchar_t *SC_GetInputStatusText(void){return SC_Text(L"Listening",L"监听中");}
 void SC_ReportError(const wchar_t *op,DWORD error){(void)op;(void)error;}

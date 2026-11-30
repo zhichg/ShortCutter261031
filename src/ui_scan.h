@@ -14,14 +14,27 @@ typedef struct {
     wchar_t importedPaths[MAX_COMMANDS][SC_PATH_CAP];
     ScanEntry entries[MAX_SCAN_ENTRIES];
 } ScanJob;
-static ScanEntry g_scanEntries[MAX_SCAN_ENTRIES];
+/* Results (about 6 MB) exist only while the scan dialog is open. */
+static ScanEntry *g_scanEntries;
 static ScanShortcut *g_scanShortcuts;
 static int g_scanShortcutCount;
-static SC_PinyinKey g_scanNameKeys[MAX_SCAN_ENTRIES];
+static SC_PinyinKey *g_scanNameKeys;
 static int g_scanCount,g_scanFilter,g_scanFilling;
 static wchar_t g_scanQuery[SC_PATH_CAP];
 static HWND g_hScanDlg,g_hScanList,g_hScanCbo;
 static ScanJob *g_scanJob;
+static int Scan_AllocateResults(void)
+{
+    if(!g_scanEntries)g_scanEntries=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(ScanEntry)*MAX_SCAN_ENTRIES);
+    if(!g_scanNameKeys)g_scanNameKeys=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(SC_PinyinKey)*MAX_SCAN_ENTRIES);
+    return g_scanEntries && g_scanNameKeys;
+}
+static void Scan_FreeResults(void)
+{
+    if(g_scanEntries)HeapFree(GetProcessHeap(),0,g_scanEntries);
+    if(g_scanNameKeys)HeapFree(GetProcessHeap(),0,g_scanNameKeys);
+    g_scanEntries=NULL;g_scanNameKeys=NULL;g_scanCount=0;
+}
 static void Scan_Release(ScanJob *job)
 {if(InterlockedDecrement(&job->refs)==0){if(job->shortcuts)HeapFree(GetProcessHeap(),0,job->shortcuts);HeapFree(GetProcessHeap(),0,job);}}
 static int Scan_FilterOut(const wchar_t *path)
@@ -180,9 +193,6 @@ static void ScanDlg_Complete(HWND parent)
     g_scanCount=job->count;memcpy(g_scanEntries,job->entries,sizeof(ScanEntry)*job->count);
     if(g_scanShortcuts)HeapFree(GetProcessHeap(),0,g_scanShortcuts);
     g_scanShortcuts=job->shortcuts;g_scanShortcutCount=job->shortcutCount;job->shortcuts=NULL;
-    for(int i=0;i<g_scanCount;i++)for(int j=0;j<g_cfg.commandCount;j++){
-        wchar_t path[SC_PATH_CAP];if(g_cfg.commands[j].type==CMD_RUN && SC_WideFromUtf8(path,SC_PATH_CAP,g_cfg.commands[j].runPath) && !lstrcmpiW(path,g_scanEntries[i].shortcut))g_scanEntries[i].added=1;
-    }
     wchar_t text[160];swprintf(text,160,job->error?SC_Text(L"Scan failed (%lu)",L"扫描失败（%lu）"):job->limited?SC_Text(L"Found %lu entries; scan capacity reached",L"找到 %lu 个入口，扫描数量已达上限"):SC_Text(L"Found %lu entries; shortcuts keep their arguments",L"找到 %lu 个入口，保留快捷方式参数"),job->error?job->error:(DWORD)job->count);
     SetDlgItemTextW(parent,5010,text);ScanDlg_Fill();EnableWindow(GetDlgItem(parent,101),TRUE);g_scanJob=NULL;Scan_Release(job);
 }
@@ -314,11 +324,12 @@ static void ScanDlg_Details(HWND parent,int index)
 }
 static LRESULT CALLBACK ScanDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
 {
+    { LRESULT skinned; if (UI_SkinDialog(hWnd, msg, wp, lp, &skinned)) return skinned; }
     switch(msg){
     case WM_CREATE:{
         HFONT font=UI_CreateFont();SetWindowLongPtrW(hWnd,GWLP_USERDATA,(LONG_PTR)font);
         Cmd_Field(hWnd,L"STATIC",SC_Text(L"Scanning…",L"正在扫描…"),5010,12,12,512,22,0);
-        g_hScanCbo=Cmd_Field(hWnd,L"COMBOBOX",L"",5020,12,42,180,160,CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP);
+        g_hScanCbo=Cmd_Field(hWnd,L"COMBOBOX",L"",5020,12,42,180,160,CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL|WS_TABSTOP);
         const wchar_t *sources[]={SC_Text(L"All",L"全部"),SC_Text(L"Desktop",L"桌面"),L"Program Files",L"Program Files (x86)",SC_Text(L"Other",L"其他")};
         for(int i=0;i<5;i++)SendMessageW(g_hScanCbo,CB_ADDSTRING,0,(LPARAM)sources[i]);
         SendMessageW(g_hScanCbo,CB_SETCURSEL,0,0);
@@ -334,6 +345,7 @@ static LRESULT CALLBACK ScanDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
         Cmd_Field(hWnd,L"BUTTON",SC_Text(L"Import",L"导入"),101,338,318,86,28,WS_TABSTOP|BS_DEFPUSHBUTTON);
         Cmd_Field(hWnd,L"BUTTON",SC_Text(L"Cancel",L"取消"),102,436,318,86,28,WS_TABSTOP);
         EnumChildWindows(hWnd,UI_SetFont,(LPARAM)font);EnableWindow(GetDlgItem(hWnd,101),FALSE);
+        SkinUi_AttachDialog(hWnd);
         g_scanJob=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(ScanJob));
         if(g_scanJob){
             g_scanJob->refs=1;
@@ -371,15 +383,21 @@ static LRESULT CALLBACK ScanDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
         KillTimer(hWnd,21);if(g_scanJob){InterlockedExchange(&g_scanJob->cancel,1);Scan_Release(g_scanJob);g_scanJob=NULL;}
         if(g_scanShortcuts)HeapFree(GetProcessHeap(),0,g_scanShortcuts);
         g_scanShortcuts=NULL;g_scanShortcutCount=0;
-        DeleteObject((HFONT)GetWindowLongPtrW(hWnd,GWLP_USERDATA));UI_EndEditor(hWnd);g_hScanDlg=g_hScanList=g_hScanCbo=NULL;return 0;
+        DeleteObject((HFONT)GetWindowLongPtrW(hWnd,GWLP_USERDATA));UI_EndEditor(hWnd);g_hScanDlg=g_hScanList=g_hScanCbo=NULL;
+        Scan_FreeResults();return 0;
     }
     return DefWindowProcW(hWnd,msg,wp,lp);
 }
 static void ScanDlg_Show(HWND parent)
 {
     if(g_hScanDlg){SetForegroundWindow(g_hScanDlg);return;}if(!UI_BeginEditor(parent))return;
+    if(!Scan_AllocateResults()){
+        Scan_FreeResults();
+        MessageBoxW(parent,SC_Text(L"Not enough memory to scan",L"内存不足，无法扫描"),L"ShortCutter",MB_OK|MB_ICONWARNING);return;
+    }
     g_scanCount=g_scanFilter=0;g_scanQuery[0]=0;static int registered;
     if(!registered){WNDCLASSEXW wc={0};wc.cbSize=sizeof(wc);wc.lpfnWndProc=ScanDlgProc;wc.hInstance=g_hInst;wc.hCursor=LoadCursor(NULL,IDC_ARROW);wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);wc.lpszClassName=L"SC_ScanDlg";RegisterClassExW(&wc);registered=1;}
     g_hScanDlg=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,L"SC_ScanDlg",SC_Text(L"Scan applications",L"扫描应用"),WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_VISIBLE,0,0,SCALE(556),SCALE(400),parent,NULL,g_hInst,NULL);
     if(g_hScanDlg){EnableWindow(parent,FALSE);UI_CenterOwned(g_hScanDlg,parent);}
+    else Scan_FreeResults();
 }

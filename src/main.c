@@ -1,5 +1,8 @@
 #include "main.h"
 #include "resource.h"
+#include "skin.h"
+#include "skin_draw.h"
+#include "skin_menu.h"
 
 AppConfig g_cfg;
 int g_enabled = 1;
@@ -134,7 +137,8 @@ static void Tray_ShowMenu(HWND window)
     POINT position;
     GetCursorPos(&position);
     SetForegroundWindow(window);
-    TrackPopupMenu(g_hTrayMenu,TPM_RIGHTBUTTON,position.x,position.y,0,window,NULL);
+    /* The tray menu follows the applied interface style. */
+    SkinMenu_Track(g_hTrayMenu,TPM_RIGHTBUTTON,position.x,position.y,window,Skin_Get(g_cfg.uiStyle),g_dpiScale);
     PostMessageW(window,WM_NULL,0,0);
 }
 static UINT ScModsToWin(BYTE mods)
@@ -216,7 +220,9 @@ const wchar_t *SC_GetInputStatusText(void)
 {
     if (!g_enabled) return SC_Text(L"Paused",L"已暂停");
     DWORD required = SC_INPUT_KEYBOARD|SC_INPUT_MOUSE|(g_cfg.toggleVk ? SC_INPUT_TOGGLE : 0);
-    if ((SC_GetInputStatus() & required) == required) return SC_Text(L"Listening",L"监听中");
+    if (Gesture_IsSuspended()) required &= ~SC_INPUT_MOUSE;
+    if ((SC_GetInputStatus() & required) == required) return Gesture_IsSuspended() ?
+        SC_Text(L"Gestures paused while editing settings",L"编辑设置期间暂停手势") : SC_Text(L"Listening",L"监听中");
     return SC_Text(L"Input unavailable - check log",L"监听异常，请查看日志");
 }
 void SC_SetEnabled(int enabled)
@@ -241,6 +247,7 @@ void SC_SetEnabled(int enabled)
 }
 static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wp, LPARAM lp)
 {
+    if (SkinMenu_HandleMessage(message, lp)) return TRUE;
     if (g_taskbarCreated && message == g_taskbarCreated) {
         Tray_Add(window);
         Tray_SetState(0);
@@ -252,13 +259,13 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wp, LPARAM lp)
         Tray_Add(window);
         return 0;
     case WM_TRAYICON:
-        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) Tray_ShowMenu(window);
+        if (lp == WM_RBUTTONUP) Tray_ShowMenu(window);
         else if (lp == WM_LBUTTONDBLCLK) Dashboard_Show();
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case IDM_TOGGLE: SC_SetEnabled(!g_enabled); return 0;
-        case IDM_SETTINGS: UI_Show(window); return 0;
+        case IDM_SETTINGS: UI_Show(); return 0;
         case IDM_DASHBOARD: Dashboard_Show(); return 0;
         case IDM_EXIT: DestroyWindow(window); return 0;
         }
@@ -271,7 +278,8 @@ static LRESULT CALLBACK WndProc(HWND window, UINT message, WPARAM wp, LPARAM lp)
     case WM_APP+300:
         if (g_enabled) Action_ExecuteCommand((int)wp);
         return 0;
-    case WM_SC_MATCH: Gesture_HandleMatch(wp,lp); return 0;
+    case WM_SC_DASHRUN: Action_ExecuteCommand((int)wp); return 0;
+    case WM_SC_MATCH: Gesture_HandleMatch(lp); return 0;
     case WM_SC_ACTIONRESULT: Action_HandleResult(lp); return 0;
     case WM_SC_FOREGROUND:
     case WM_SC_FOREGROUNDGRANT: return Action_HandleForeground(message,wp,lp);
@@ -315,7 +323,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     }
     if (!mutex) return 1;
     g_hInst = instance;
-    SetProcessDPIAware();
     HDC screen = GetDC(NULL);
     if (screen) { g_dpiScale = GetDeviceCaps(screen,LOGPIXELSX); ReleaseDC(NULL,screen); }
     DWORD length = GetModuleFileNameW(NULL,g_exeDir,SC_PATH_CAP);
@@ -327,11 +334,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, in
     wchar_t *slash = wcsrchr(g_exeDir,L'\\');
     if (!slash) { CloseHandle(mutex); return 1; }
     *slash = 0;
-    Config_SetDefaults();
     Config_Load();
     g_enabled = !!g_cfg.enabled;
-    /* Startup reads configuration only. Autorun is changed explicitly in
-       Settings; distribution documentation has one maintained source on disk. */
+    /* Startup reads configuration only; autorun is changed explicitly in Settings. */
     INITCOMMONCONTROLSEX controls = {sizeof(controls),ICC_WIN95_CLASSES|ICC_LISTVIEW_CLASSES|ICC_TAB_CLASSES|ICC_BAR_CLASSES};
     InitCommonControlsEx(&controls);
     WNDCLASSEXW cls = {0};

@@ -14,7 +14,7 @@ static int checks, failures, cancelBeforeDispatch, activatedOnInput, grantedOnIn
 static int workerSuccess, workerGrant;
 static ULONGLONG workerElapsed;
 
-void UI_Show(HWND window) { (void)window; }
+void UI_Show(void) { }
 void Dashboard_Show(void) { }
 int Dashboard_IsVisible(void) { return FALSE; }
 void Dashboard_RecordUsage(int id) { (void)id; }

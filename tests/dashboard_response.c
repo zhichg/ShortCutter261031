@@ -39,6 +39,7 @@ static UINT WINAPI TestExtract(LPCWSTR path, int index, int cx, int cy,
 
 #define PrivateExtractIconsW TestExtract
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
 #undef PrivateExtractIconsW
 
 static void Check(int passed, const char *what)
@@ -59,6 +60,10 @@ static LRESULT CALLBACK SinkProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_SC_DASHICONS) {
         Dashboard_AcceptIcons();
+        return 0;
+    }
+    if (msg == WM_SC_DASHRUN) {
+        Action_ExecuteCommand((int)wp);
         return 0;
     }
     return DefWindowProcW(hWnd, msg, wp, lp);
@@ -102,7 +107,7 @@ int main(int argc, char **argv)
                           0, 0, 0, 0, NULL, NULL, g_hInst, NULL);
     extracting = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_cfg.dashboardOpacity = 100;
-    g_cfg.dashboardTheme = realIcons ? DASH_THEME_GRAY : DASH_THEME_BLACK;
+    g_cfg.uiStyle = realIcons ? UI_STYLE_POP : UI_STYLE_SKY;
     g_cfg.commandCount = realIcons ? 4 : 1;
     g_cfg.dockCount = g_cfg.commandCount;
     for (int i = 0; i < g_cfg.commandCount; i++) {
@@ -126,7 +131,7 @@ int main(int argc, char **argv)
     Dashboard_Init();
     printf("Hidden initialization: %.2f ms\n", Milliseconds(start));
     Check(g_hDash && !Dashboard_IsVisible(), "startup creates a hidden Dashboard");
-    Check(g_dashPalette == &g_dashPalettes[g_cfg.dashboardTheme],
+    Check(g_skin == Skin_Get(g_cfg.uiStyle),
           "startup prewarm applies the configured theme before first show");
     Check(GetFocus() == previousFocus, "prewarm does not steal focus");
     HWND dash = g_hDash, search = g_hSearchEdit;

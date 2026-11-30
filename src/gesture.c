@@ -3,11 +3,12 @@
 
 /* ── 状态机 ───────────────────────────────── */
 static HHOOK  g_hMouseHook  = NULL;
+static int    g_mouseHookWanted, g_mouseHookSuspended;
 static int    g_state       = 0; /* 0=IDLE 1=TRACKING */
 static int    g_isGesture   = 0; /* 是否已判定为手势（非普通点击） */
 static POINT  g_points[1000];
 static int    g_pointCount;
-static int    g_downMods    = 0; /* 鼠标按下时的修饰键 */
+static int    g_downMods    = 0; /* 整个手势期间按住过的修饰键 */
 /* Each posted event owns its input snapshot; later gestures cannot replace it. */
 typedef struct {
     char chain[64];
@@ -25,12 +26,11 @@ static void Gesture_PostEvent(const char *chain, int length, int modifier, int z
     event->modifier = modifier;
     event->zone = zone;
     event->mouseButton = g_cfg.mouseButton;
-    if (!PostMessageW(g_hWnd, WM_SC_MATCH, event->chainLen != 0, (LPARAM)event)) free(event);
+    if (!PostMessageW(g_hWnd, WM_SC_MATCH, 0, (LPARAM)event)) free(event);
 }
 
-void Gesture_HandleMatch(WPARAM type, LPARAM payload)
+void Gesture_HandleMatch(LPARAM payload)
 {
-    (void)type;
     GestureEvent *owned = (GestureEvent*)payload;
     if (!owned) return;
     GestureEvent event = *owned;
@@ -67,11 +67,11 @@ static int Gesture_Modifiers(void)
 int Gesture_IsActive(void) { return g_state != 0; }
 
 /* ── 方向量化 ──────────────────────────────── */
-static int Gesture_QuantizeDir(int dx, int dy, int threshold)
+static int Gesture_QuantizeDir(int dx, int dy)
 {
+    const int threshold = 3; /* pixels between downsampled points */
     int adx = dx < 0 ? -dx : dx;
     int ady = dy < 0 ? -dy : dy;
-    if (adx < threshold && ady < threshold) return DIR_NONE;
     if (adx > ady * 2 && adx > threshold)
         return dx > 0 ? DIR_RIGHT : DIR_LEFT;
     else if (ady > adx * 2 && ady > threshold)
@@ -117,7 +117,7 @@ int Gesture_EncodeChain(const POINT *pts, int count,
     for (int i = 1; i < count && cl < chainMax; i++) {
         int dx = pts[i].x - pts[i - 1].x;
         int dy = pts[i].y - pts[i - 1].y;
-        int dir = Gesture_QuantizeDir(dx, dy, 3);
+        int dir = Gesture_QuantizeDir(dx, dy);
         if (dir != DIR_NONE && dir != lastDir) {
             chain[cl++] = (char)('0' + dir);
             lastDir = dir;
@@ -210,6 +210,11 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp)
     if (ms->flags & LLMHF_INJECTED)
         return CallNextHookEx(NULL, nCode, wp, lp);
 
+    /* Idle movement needs none of the checks below. This path is hit on
+       every sample from high-polling-rate mice. */
+    if (wp == WM_MOUSEMOVE && !g_state)
+        return CallNextHookEx(NULL, nCode, wp, lp);
+
     /* Pointer drift after a gesture is not a new command. Only deliberate
        button presses and scrolling cancel pending application activation. */
     if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN ||
@@ -219,7 +224,7 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wp, LPARAM lp)
        Dashboard_HandleOutsideClick(ms->pt))
         return CallNextHookEx(NULL,nCode,wp,lp);
 
-    if (!g_enabled || UI_IsCapturingInput()) {
+    if (!g_enabled) {
         if (g_state) Gesture_Cancel();
         return CallNextHookEx(NULL, nCode, wp, lp);
     }
@@ -331,13 +336,42 @@ static int    g_trailCount = 0;
 /* 纯黑(0)=色键 → 映射为 RGB(1,1,1)，肉眼无差别 */
 static COLORREF FixBlack(COLORREF c) { return (c == 0) ? RGB(1,1,1) : c; }
 
+/* Half of the widest pen plus antialiasing slack, in pixels. */
+static int Trail_Padding(void)
+{
+    int width = g_cfg.trailInnerWidth + g_cfg.trailGlowWidth;
+    return width / 2 + 2;
+}
+
+/* Draws only the runs of segments that touch area (screen coordinates). The
+   window is as large as the virtual desktop; each mouse sample repaints just
+   the newest segment, so redrawing the whole polyline would be wasted work. */
+static void Trail_DrawVisible(HDC hdc, const RECT *area, int pad)
+{
+    int start = -1;
+    for (int i = 1; i <= g_trailCount; i++) {
+        int visible = 0;
+        if (i < g_trailCount) {
+            POINT a = g_trailPts[i - 1], b = g_trailPts[i];
+            RECT box = {(a.x < b.x ? a.x : b.x) - pad, (a.y < b.y ? a.y : b.y) - pad,
+                        (a.x > b.x ? a.x : b.x) + pad + 1, (a.y > b.y ? a.y : b.y) + pad + 1}, hit;
+            visible = IntersectRect(&hit, &box, area);
+        }
+        if (visible && start < 0) start = i - 1;
+        if (!visible && start >= 0) {
+            Polyline(hdc, g_trailPts + start, i - start);
+            start = -1;
+        }
+    }
+}
+
 static LRESULT CALLBACK TrailWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC hdc = BeginPaint(hWnd, &ps);
         int ox = g_trailOffX, oy = g_trailOffY;
-        /* 分区线（浅绿色，仅四个角落内边界） */
+        /* 分区线（仅四个角落内边界） */
         if (g_cfg.zoneLinesEnabled && g_trailCount > 0) {
             RECT rc; GetClientRect(hWnd, &rc);
             int w = rc.right, h = rc.bottom;
@@ -354,28 +388,28 @@ static LRESULT CALLBACK TrailWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             DeleteObject(zp);
         }
         if (g_trailCount > 1) {
-            /* 保存原始画笔 */
-            HPEN oldPen = SelectObject(hdc, GetStockObject(NULL_PEN));
-            SelectObject(hdc, oldPen);
+            /* Trail points are screen coordinates: map them onto this window. */
+            RECT area = ps.rcPaint;
+            OffsetRect(&area, ox, oy);
+            int pad = Trail_Padding();
+            POINT origin;
+            SetViewportOrgEx(hdc, -ox, -oy, &origin);
             /* 外发光（宽度为 0 时跳过，只画内芯） */
             if (g_cfg.trailGlowWidth > 0) {
                 int gw = g_cfg.trailInnerWidth + g_cfg.trailGlowWidth;
                 HPEN glow = CreatePen(PS_SOLID, gw, FixBlack(g_cfg.trailGlowColor));
                 HPEN prev = SelectObject(hdc, glow);
-                MoveToEx(hdc, g_trailPts[0].x - ox, g_trailPts[0].y - oy, NULL);
-                for (int i = 1; i < g_trailCount; i++)
-                    LineTo(hdc, g_trailPts[i].x - ox, g_trailPts[i].y - oy);
+                Trail_DrawVisible(hdc, &area, pad);
                 SelectObject(hdc, prev);
                 DeleteObject(glow);
             }
             /* 内芯 */
             { HPEN inner = CreatePen(PS_SOLID, g_cfg.trailInnerWidth, FixBlack(g_cfg.trailInnerColor));
               HPEN prev = SelectObject(hdc, inner);
-              MoveToEx(hdc, g_trailPts[0].x - ox, g_trailPts[0].y - oy, NULL);
-              for (int i = 1; i < g_trailCount; i++)
-                  LineTo(hdc, g_trailPts[i].x - ox, g_trailPts[i].y - oy);
+              Trail_DrawVisible(hdc, &area, pad);
               SelectObject(hdc, prev);
               DeleteObject(inner); }
+            SetViewportOrgEx(hdc, origin.x, origin.y, NULL);
         }
         EndPaint(hWnd, &ps); return 0;
     }
@@ -423,18 +457,21 @@ static void Trail_Show(void)
 
 static void Trail_Update(int x, int y)
 {
-    if (!g_hTrailWnd || !g_cfg.trailEnabled) return;
-    if (g_trailCount < 1000) {
-        int dx = x - g_trailPts[g_trailCount - 1].x;
-        int dy = y - g_trailPts[g_trailCount - 1].y;
-        if (dx*dx + dy*dy >= 9) {
-            g_trailPts[g_trailCount].x = x;
-            g_trailPts[g_trailCount].y = y;
-            g_trailCount++;
-        }
-    }
-    /* 异步绘制：避免钩子回调中同步阻塞，防止 Windows 因超时静默移除钩子 */
-    InvalidateRect(g_hTrailWnd, NULL, FALSE);
+    if (!g_hTrailWnd || !g_cfg.trailEnabled || g_trailCount < 1 || g_trailCount >= 1000) return;
+    POINT previous = g_trailPts[g_trailCount - 1];
+    int dx = x - previous.x;
+    int dy = y - previous.y;
+    if (dx*dx + dy*dy < 9) return;
+    g_trailPts[g_trailCount].x = x;
+    g_trailPts[g_trailCount].y = y;
+    g_trailCount++;
+    /* 异步绘制：避免钩子回调中同步阻塞，防止 Windows 因超时静默移除钩子。
+       Only the new segment is invalidated, not the whole virtual desktop. */
+    int pad = Trail_Padding();
+    RECT dirty = {(previous.x < x ? previous.x : x) - pad, (previous.y < y ? previous.y : y) - pad,
+                  (previous.x > x ? previous.x : x) + pad + 1, (previous.y > y ? previous.y : y) + pad + 1};
+    OffsetRect(&dirty, -g_trailOffX, -g_trailOffY);
+    InvalidateRect(g_hTrailWnd, &dirty, FALSE);
     /* Z-order is established when the gesture starts, not on every sample. */
 }
 
@@ -447,13 +484,15 @@ static void Trail_Hide(void)
 /* ── 公有接口 ──────────────────────────────── */
 void Gesture_Start(void)
 {
-    if (g_hMouseHook) return;
+    g_mouseHookWanted = 1;
+    if (g_mouseHookSuspended || g_hMouseHook) return;
     g_hMouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc,
                                      GetModuleHandleW(NULL), 0);
     if (!g_hMouseHook) SC_ReportError(SC_Text(L"Mouse input listener", L"鼠标输入监听"), GetLastError());
 }
 
 int Gesture_GetHookStatus(void) { return g_hMouseHook != NULL; }
+int Gesture_IsSuspended(void) { return g_mouseHookSuspended; }
 
 void Gesture_Cancel(void)
 {
@@ -470,7 +509,7 @@ void Gesture_OnDisplayChange(void)
     }
 }
 
-void Gesture_Stop(void)
+static void Gesture_RemoveHook(void)
 {
     Gesture_Cancel();
     if (g_hMouseHook) {
@@ -481,4 +520,23 @@ void Gesture_Stop(void)
         DestroyWindow(g_hTrailWnd);
         g_hTrailWnd = NULL;
     }
+}
+
+void Gesture_Stop(void)
+{
+    g_mouseHookWanted = 0;
+    Gesture_RemoveHook();
+}
+
+/* Returning early from a hook still makes system pointer input wait for this
+   thread. Uninstall it before settings initialization, painting or disk I/O.
+   Keep requested enablement separately so pause/exit cannot accidentally
+   reinstall the hook when the settings window is destroyed. */
+void Gesture_SetSuspended(int suspended)
+{
+    suspended = !!suspended;
+    if (g_mouseHookSuspended == suspended) return;
+    g_mouseHookSuspended = suspended;
+    if (suspended) Gesture_RemoveHook();
+    else if (g_mouseHookWanted) Gesture_Start();
 }

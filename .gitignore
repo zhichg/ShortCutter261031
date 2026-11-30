@@ -20,3 +20,6 @@ __pycache__/
 
 *.ini
 /tests/*.bmp
+
+# Custom Dashboard icons chosen by the user
+/icons/

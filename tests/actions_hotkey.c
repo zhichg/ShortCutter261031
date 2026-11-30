@@ -116,7 +116,7 @@ static BOOL Peek(LPMSG message, HWND window, UINT first, UINT last, UINT remove)
 #define PeekMessageW Peek
 #include "../src/actions.c"
 
-void UI_Show(HWND window) { (void)window; }
+void UI_Show(void) { }
 void Dashboard_Show(void) { }
 int Dashboard_IsVisible(void) { return FALSE; }
 void Dashboard_RecordUsage(int id) { (void)id; }

@@ -29,7 +29,11 @@ static SHORT TestAsyncKeyState(int key)
 }
 #define GetKeyState TestKeyState
 #define GetAsyncKeyState TestAsyncKeyState
+#include "foreground_shim.h"
+#define GetForegroundWindow Shim_GetForegroundWindow
+#define SetForegroundWindow Shim_SetForegroundWindow
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
 #undef GetKeyState
 #undef GetAsyncKeyState
 static void Check(int passed, const char *what)
@@ -40,6 +44,7 @@ static void Check(int passed, const char *what)
 static LRESULT CALLBACK SinkProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_SC_DASHICONS) { Dashboard_AcceptIcons(); return 0; }
+    if (msg == WM_SC_DASHRUN) { Action_ExecuteCommand((int)wp); return 0; }
     return DefWindowProcW(window, msg, wp, lp);
 }
 static void PumpFor(DWORD milliseconds)
@@ -228,12 +233,15 @@ int main(void)
     g_cfg.commands[1].id = 2;
     Restart();
     ClickDock(1, 0);
-    Check(executedCount == 1 && executed[0] == 2 && !Dashboard_IsVisible(),
+    Check(!executedCount && !Dashboard_IsVisible(), "an icon click hides Dashboard before launching");
+    PumpFor(1);
+    Check(executedCount == 1 && executed[0] == 2 && !executedWhileVisible && !Dashboard_IsVisible(),
           "ordinary icon click still launches once and closes");
     Restart();
     SearchBox_SetText(L"Command 3");
     SendMessageW(g_hSearchEdit, WM_KEYDOWN, VK_RETURN, 0);
-    Check(executedCount == 1 && executed[0] == 3 && !Dashboard_IsVisible(),
+    PumpFor(1);
+    Check(executedCount == 1 && executed[0] == 3 && !executedWhileVisible && !Dashboard_IsVisible(),
           "ordinary search Enter still launches once and closes");
     Dashboard_Shutdown();
     DestroyWindow(g_hWnd);

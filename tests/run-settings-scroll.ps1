@@ -12,8 +12,8 @@ try {
     & $windres src/resource.rc -o $resource
     if ($LASTEXITCODE -ne 0) { throw 'Scroll test resources failed.' }
     & $compiler -static -Os -Wall -Wextra -Werror -o $binary tests/settings_scroll.c $resource `
-        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
+        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
     if ($LASTEXITCODE -ne 0) { throw 'Scroll test compilation failed.' }
-    & $binary
+    Invoke-ShortCutterTest $binary
     if ($LASTEXITCODE -ne 0) { throw 'Scroll test failed.' }
 } finally { Pop-Location }

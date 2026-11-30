@@ -7,7 +7,8 @@
 #define MACRO_STEP_MAX 2048
 #define ACTION_MAX_DELAY 60000
 typedef struct { WORD vk; BYTE up, extended; DWORD delay; } MacroStep;
-typedef struct { Command command; HWND origin; LONG inputSerial; } ActionJob;
+/* Each queued job owns a heap snapshot of its command; the queue itself stays small. */
+typedef struct { Command *command; HWND origin; LONG inputSerial; } ActionJob;
 typedef struct {
     Command command;
     HWND replyTo;
@@ -84,33 +85,10 @@ static int Macro_Error(wchar_t *error, size_t count, const wchar_t *text)
     }
     return 0;
 }
+/* Recorded keys keep their left/right identity and the extended flag:
+   vkXX, or vkXXE for an extended key. */
 static int Macro_Key(const char *name, WORD *vk, BYTE *extended)
 {
-    static const struct { const char *name; WORD vk; BYTE extended; } map[] = {
-        {"Alt",VK_MENU,0},{"Ctrl",VK_CONTROL,0},{"Shift",VK_SHIFT,0},{"Win",VK_LWIN,1},
-        {"Tab",VK_TAB,0},{"Enter",VK_RETURN,0},{"Space",VK_SPACE,0},{"Esc",VK_ESCAPE,0},
-        {"Backspace",VK_BACK,0},{"Delete",VK_DELETE,1},{"Insert",VK_INSERT,1},
-        {"Home",VK_HOME,1},{"End",VK_END,1},{"PgUp",VK_PRIOR,1},{"PgDn",VK_NEXT,1},
-        {"Up",VK_UP,1},{"Down",VK_DOWN,1},{"Left",VK_LEFT,1},{"Right",VK_RIGHT,1},
-        {"F1",VK_F1,0},{"F2",VK_F2,0},{"F3",VK_F3,0},{"F4",VK_F4,0},
-        {"F5",VK_F5,0},{"F6",VK_F6,0},{"F7",VK_F7,0},{"F8",VK_F8,0},
-        {"F9",VK_F9,0},{"F10",VK_F10,0},{"F11",VK_F11,0},{"F12",VK_F12,0},
-        {"Apps",VK_APPS,1},{"PrtSc",VK_SNAPSHOT,1}
-    };
-    if (name[0] && !name[1]) {
-        char c = name[0];
-        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
-            *vk = (WORD)c; *extended = 0; return 1;
-        }
-    }
-    for (size_t i = 0; i < sizeof(map)/sizeof(map[0]); i++) {
-        if (!lstrcmpiA(name, map[i].name)) {
-            *vk = map[i].vk; *extended = map[i].extended; return 1;
-        }
-    }
-    /* Record physical keys with left/right identity and the extended flag.
-       Legacy named tokens keep their original meaning. */
     size_t length=strlen(name);
     if ((length==4 || (length==5 && (name[4]=='E' || name[4]=='e'))) &&
         (name[0]=='v' || name[0]=='V') && (name[1]=='k' || name[1]=='K') &&
@@ -145,7 +123,7 @@ void Action_FormatKeySeq(const char *sequence, wchar_t *out, size_t capacity)
             GetKeyNameTextW((LONG)((scan<<16)|(extended?1u<<24:0)),keyName,64);
             if (!keyName[0]) SC_WideFromUtf8(keyName,64,name);
             swprintf(item,128,L"%ls %ls   ",keyName,
-                !lstrcmpiA(action,"down")?L"↓":!lstrcmpiA(action,"up")?L"↑":L"↕");
+                !lstrcmpiA(action,"up")?L"↑":L"↓");
         } else { SC_WideFromUtf8(out,capacity,sequence);return; }
         size_t length=wcslen(item);
         if (used+length>=capacity) break;
@@ -156,8 +134,8 @@ static int Macro_Parse(const char *seq, MacroStep *steps, int *stepCount,
                        wchar_t *error, size_t errorCount)
 {
     const wchar_t *syntax = SC_Text(
-        L"Use {Key}, {Key down}, {Key up} or {Sleep 1-5000}.",
-        L"请使用 {Key}、{Key down}、{Key up} 或 {Sleep 1-5000}。");
+        L"The key sequence is invalid; record it again.",
+        L"按键序列无效，请重新录制。");
     if (error && errorCount) error[0] = 0;
     if (!seq) return Macro_Error(error,errorCount,syntax);
     size_t length = 0;
@@ -214,19 +192,11 @@ static int Macro_Parse(const char *seq, MacroStep *steps, int *stepCount,
             if (count >= MACRO_STEP_MAX) return Macro_Error(error,errorCount,syntax);
             if (steps) steps[count] = (MacroStep){vk,1,extended,0};
             count++;
-        } else if (!*action) {
-            if (held[vk]) return Macro_Error(error,errorCount,SC_Text(L"A held key cannot also be tapped.",L"已保持按下的按键不能再次单击。"));
-            if (count + 2 > MACRO_STEP_MAX) return Macro_Error(error,errorCount,syntax);
-            if (steps) {
-                steps[count] = (MacroStep){vk,0,extended,0};
-                steps[count+1] = (MacroStep){vk,1,extended,0};
-            }
-            count += 2;
         } else return Macro_Error(error,errorCount,syntax);
     }
     if (!count) return Macro_Error(error,errorCount,syntax);
     for (int i = 0; i < 256; i++)
-        if (held[i]) return Macro_Error(error,errorCount,SC_Text(L"Every held key needs a matching {Key up}.",L"每个保持按下的按键都需要对应的 {Key up}。"));
+        if (held[i]) return Macro_Error(error,errorCount,SC_Text(L"Every pressed key needs a matching release.",L"每个按下的按键都需要对应的释放。"));
     if (stepCount) *stepCount = count;
     return 1;
 }
@@ -692,11 +662,17 @@ done:
     Action_ReleaseRun(run);
     return 0;
 }
+/* Latest tracked activation result (1 = verified foreground); see ActionRun. */
+static int g_lastForegroundStatus;
 void Action_HandleResult(LPARAM result)
 {
     ActionRun *run = (ActionRun*)result;
     if (!run) return;
-    if (run->foregroundTracked) {
+    if (run->foregroundTracked) g_lastForegroundStatus = run->foregroundStatus;
+    /* Verified activations and deliberate cancellations (new input, another
+       window, pause) are routine. Log the full diagnostic only when the window
+       never appeared or could not be brought to the foreground. */
+    if (run->foregroundTracked && (run->foregroundError || run->foregroundStatus >= 5)) {
         wchar_t name[SC_NAME_CAP], diagnostic[SC_NAME_CAP+760];
         SC_WideFromUtf8(name,SC_NAME_CAP,run->command.name);
         LASTINPUTINFO input = {sizeof(input),0}; GetLastInputInfo(&input);
@@ -814,13 +790,17 @@ void Action_Tick(void)
         goto done;
     }
     ActionJob job = g_jobs[g_jobHead];
+    g_jobs[g_jobHead].command = NULL;
     g_jobHead = (g_jobHead + 1) % ACTION_QUEUE_MAX;
     g_jobCount--;
+    /* Work on a stack copy; the queued heap snapshot is released at once. */
+    Command command = *job.command;
+    HeapFree(GetProcessHeap(),0,job.command);
     LONG generation = InterlockedCompareExchange(&g_actionGeneration,0,0);
     g_actionBusy = 3; /* Confirmation can run a nested message loop. */
-    if (job.command.confirmBeforeRun) {
+    if (command.confirmBeforeRun) {
         wchar_t name[SC_NAME_CAP], question[SC_NAME_CAP+128];
-        SC_WideFromUtf8(name,SC_NAME_CAP,job.command.name);
+        SC_WideFromUtf8(name,SC_NAME_CAP,command.name);
         swprintf(question,sizeof(question)/sizeof(question[0]),SC_Text(L"Run \"%ls\"?",L"运行“%ls”？"),name);
         if (MessageBoxW(g_hWnd,question,SC_Text(L"Confirm command",L"确认运行"),MB_YESNO|MB_ICONQUESTION) != IDYES ||
             generation != g_actionGeneration || g_actionStopped) {
@@ -828,25 +808,25 @@ void Action_Tick(void)
             goto done;
         }
     }
-    if (job.command.type == CMD_KEYS) {
+    if (command.type == CMD_KEYS) {
         if(GetForegroundWindow()!=job.origin && (!IsWindow(job.origin) || !SetForegroundWindow(job.origin))) {
             g_actionBusy=0;SC_ReportError(SC_Text(L"Macro target window is unavailable",L"按键宏的目标窗口不可用"),ERROR_INVALID_WINDOW_HANDLE);goto done;
         }
         wchar_t error[256];
-        if (!Macro_Parse(job.command.keySeq,g_macro,&g_macroCount,error,256)) {
+        if (!Macro_Parse(command.keySeq,g_macro,&g_macroCount,error,256)) {
             g_actionBusy = 0;
             SC_ReportError(error,ERROR_INVALID_DATA);
             goto done;
         }
         g_macroPosition = 0;
         g_macroDue = 0;
-        g_macroCommand = job.command.id;
+        g_macroCommand = command.id;
         g_macroOrigin = job.origin;
         g_actionBusy = 1;
     } else {
         ActionRun *run = HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*run));
         if (!run) { g_actionBusy = 0; SC_ReportError(SC_Text(L"Queue command",L"排队运行命令"),ERROR_NOT_ENOUGH_MEMORY); goto done; }
-        run->command = job.command;
+        run->command = command;
         run->replyTo = g_hWnd;
         run->origin = job.origin;
         run->inputSerial = job.inputSerial;
@@ -874,14 +854,23 @@ static void Action_Queue(const Command *command)
         SC_ReportError(SC_Text(L"Command queue is full",L"命令队列已满"),ERROR_NOT_ENOUGH_QUOTA);
         return;
     }
+    Command *snapshot = HeapAlloc(GetProcessHeap(),0,sizeof(*snapshot));
+    if (!snapshot) {
+        SC_ReportError(SC_Text(L"Queue command",L"排队运行命令"),ERROR_NOT_ENOUGH_MEMORY);
+        return;
+    }
+    *snapshot = *command;
     int index = (g_jobHead + g_jobCount) % ACTION_QUEUE_MAX;
-    g_jobs[index].command = *command;
+    g_jobs[index].command = snapshot;
     g_jobs[index].origin = GetForegroundWindow();
     g_jobs[index].inputSerial = InterlockedCompareExchange(&g_actionInputSerial,0,0);
     g_jobCount++;
     if (!SetTimer(g_hWnd,SC_ACTION_TIMER,15,NULL)) {
+        DWORD error = GetLastError();
         g_jobCount--;
-        SC_ReportError(SC_Text(L"Start command timer",L"启动命令计时器"),GetLastError());
+        g_jobs[index].command = NULL;
+        HeapFree(GetProcessHeap(),0,snapshot);
+        SC_ReportError(SC_Text(L"Start command timer",L"启动命令计时器"),error);
     }
 }
 void Action_Cancel(void)
@@ -891,6 +880,11 @@ void Action_Cancel(void)
     if (run && run->hotkeyId) Action_EndForegroundHotkey(run,3);
     g_activeLaunch = NULL;
     if (run) Action_ReleaseRun(run);
+    for (int i = 0; i < g_jobCount; i++) {
+        ActionJob *job = &g_jobs[(g_jobHead + i) % ACTION_QUEUE_MAX];
+        if (job->command) HeapFree(GetProcessHeap(),0,job->command);
+        job->command = NULL;
+    }
     g_jobCount = g_jobHead = 0;
     Macro_Release();
     g_actionBusy = 0;
@@ -908,7 +902,7 @@ void Action_Shutdown(void)
 void Action_ExecuteCommand(int cmdId)
 {
     if (cmdId == CMDID_NONE || g_actionStopped) return;
-    if (cmdId == CMDID_SETTINGS) { UI_Show(NULL); return; }
+    if (cmdId == CMDID_SETTINGS) { UI_Show(); return; }
     if (cmdId == CMDID_TOGGLE) { SC_SetEnabled(!g_enabled); return; }
     if (cmdId == CMDID_DASHBOARD) { Dashboard_Show(); return; }
     if (cmdId == CMDID_CMDPROMPT || cmdId == CMDID_POWERSHELL) {
@@ -947,5 +941,5 @@ void Action_ExecuteCommand(int cmdId)
 }
 void Action_ExecuteCustom(const GestureDef *gesture)
 {
-    if (gesture && gesture->enabled && g_enabled) Action_ExecuteCommand(gesture->commandId);
+    Action_ExecuteCommand(gesture->commandId);
 }

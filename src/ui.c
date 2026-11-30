@@ -33,7 +33,6 @@
 #define CID_CANCEL      4001
 #define CID_LIST_SEARCH 5003
 #define CID_LIST_DETAIL 5004
-#define CID_DASH_COMPACT 3048
 #define SETTINGS_VIEW_TIMER 4022
 #define CID_CMD_DLG_ARGS 5106
 #define CID_CMD_DLG_DIR 5107
@@ -55,7 +54,8 @@
 #define CID_INNER_WIDTH  3025
 #define CID_DASH_OPACITY 3033
 #define CID_DASH_OPACITY_VALUE 3034
-#define CID_DASH_THEME 3036
+#define CID_UI_STYLE_SKY 3036 /* interface style switch: Sky | Pop */
+#define CID_UI_STYLE_POP 3049
 #define CID_DASH_QUICK 3038
 #define CID_DASH_QUICK_DESKTOP 3039
 #define CID_DASH_QUICK_EXPLORER 3040
@@ -92,16 +92,13 @@ enum { TAB_GENERAL, TAB_DASHBOARD, TAB_COMMANDS, TAB_GESTURES, TAB_HOTKEYS };
 #define CID_HK_DLG_EN     5303
 
 #define WM_SC_REFRESH    (WM_APP + 200)
-#define WM_SC_DEFER_SAVE (WM_APP + 201)
 
 /* ── 全局 ──────────────────────────────────── */
 static HWND g_hDlg, g_hTab;
 static HWND g_hCmdList, g_hGesList, g_hHkList;
 static HWND g_hToggleHK, g_hMouseBtn, g_hStatus;
 static HWND g_hDashOpacity, g_hDashOpacityValue;
-static HWND g_hDashTheme;
 static HFONT g_hFont;
-static HBRUSH g_hWhiteBr = NULL;
 static int  g_activeTab = 0;
 static COLORREF g_zoneColor, g_glowColor, g_innerColor;
 static AppConfig g_uiDraft;
@@ -120,6 +117,54 @@ static const wchar_t *UI_Text(const wchar_t *english, const wchar_t *chinese)
 { return g_cfg.uiLanguage == UI_LANG_CHINESE ? chinese : english; }
 #define SC_Text UI_Text
 int UI_GetLanguage(void) { return g_cfg.uiLanguage; }
+
+/* Settings follows the draft's interface style, so choosing Sky or Pop
+   previews immediately; the rest of the program changes on Apply. */
+#include "skin.h"
+#include "skin_draw.h"
+static const UiSkin *UI_Skin(void) { return Skin_Get(g_cfg.uiStyle); }
+#include "skin_ui.h"
+
+/* Dialogs share Settings' look: each dialog procedure calls this first. */
+static int UI_SkinDialog(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        SkinUi_PaintWindow(hWnd, (HDC)wp);
+        *result = 1;
+        return 1;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLORBTN:
+        *result = SkinUi_CtlColor(msg, (HDC)wp, (HWND)lp, GetPropW((HWND)lp, L"SC_SkinSecondary") != NULL);
+        return 1;
+    case WM_NOTIFY:
+        if (SkinUi_CustomDraw((NMHDR*)lp, result)) return 1;
+        SkinUi_OnNotify((NMHDR*)lp);
+        return 0;
+    case WM_COMMAND:
+        SkinUi_OnCommand(wp, lp);
+        return 0;
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT *measure = (MEASUREITEMSTRUCT*)lp;
+        if (measure->CtlType != ODT_COMBOBOX && measure->CtlType != ODT_LISTBOX) return 0;
+        measure->itemHeight = measure->CtlType == ODT_COMBOBOX && measure->itemID == (UINT)-1 ?
+            SCALE(18) : SCALE(26);
+        *result = TRUE;
+        return 1;
+    }
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *draw = (DRAWITEMSTRUCT*)lp;
+        if (draw->CtlType == ODT_COMBOBOX) SkinUi_DrawComboItem(draw);
+        else if (draw->CtlType == ODT_LISTBOX) SkinUi_DrawListItem(draw);
+        else return 0;
+        *result = TRUE;
+        return 1;
+    }
+    }
+    return 0;
+}
 
 static HFONT UI_CreateFont(void)
 {
@@ -179,18 +224,9 @@ static void UI_ScaleDialog(HWND window,WPARAM wp,LPARAM lp)
         MoveWindow(child,MulDiv(r.left,g_dpiScale,previous),MulDiv(r.top,g_dpiScale,previous),MulDiv(r.right-r.left,g_dpiScale,previous),height,FALSE);
     }
     HFONT old=(HFONT)GetWindowLongPtrW(window,GWLP_USERDATA),font=UI_CreateFont();SetWindowLongPtrW(window,GWLP_USERDATA,(LONG_PTR)font);EnumChildWindows(window,UI_SetFont,(LPARAM)font);if(old)DeleteObject(old);
+    for(HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))if(SkinUi_ClassIs(child,L"ComboBox"))SkinUi_SetComboHeight(child);
     RECT *target=(RECT*)lp;SetWindowPos(window,NULL,target->left,target->top,target->right-target->left,target->bottom-target->top,SWP_NOZORDER|SWP_NOACTIVATE);
 }
-
-static BOOL UseWhiteBg(int cid) /* 白底控件 ID */
-{
-    if (cid >= 3000 && cid <= 3047) return TRUE; /* Settings fields */
-    if (cid == 2550 || cid == 2700) return TRUE;
-    if (cid == 5005 || cid == 5009) return TRUE; /* Commands: Type, Group */
-    if (cid == 5006) return TRUE;                 /* Gestures: Zone */
-    return FALSE;
-}
-
 
 /* ── 修饰键文字 ────────────────────────────── */
 static const wchar_t *ModToStr(int mod)
@@ -204,8 +240,6 @@ static const wchar_t *ModToStr(int mod)
         case 3: return L"Ctrl+Alt";
         case 5: return L"Ctrl+Shift";
         case 6: return L"Alt+Shift";
-        case 0x10: return L"X1";
-        case 0x20: return L"X2";
         default: return L"?";
     }
 }
@@ -257,7 +291,6 @@ static const wchar_t *ZoneName(int zone)
     return zn[zone];
 }
 
-/* 根据当前筛选，将 ListView 行号映射回 commands[] 索引 */
 static wchar_t g_listQuery[SC_NAME_CAP];
 static char g_selectedGroup[SC_GROUP_CAP];
 static int UI_Contains(const wchar_t *text,const wchar_t *query)
@@ -279,7 +312,6 @@ static int UI_QueryMatches(const char *name,const char *extra)
 static const wchar_t *UI_GroupLabel(const char *group,wchar_t *buffer,size_t count)
 {
     if (!group[0] || !lstrcmpiA(group,"None")) return SC_Text(L"Ungrouped",L"未分组");
-    if (!lstrcmpiA(group,"Built-in:Keys")) return SC_Text(L"Built-in keys",L"内置按键");
     if (!lstrcmpiA(group,"Built-in:Run")) return SC_Text(L"Built-in apps",L"内置应用");
     if (!lstrcmpiA(group,"Scripts")) return SC_Text(L"Scripts",L"脚本");
     SC_WideFromUtf8(buffer,count,group); return buffer;
@@ -312,6 +344,7 @@ static int CALLBACK UI_CommandCompare(LPARAM left,LPARAM right,LPARAM context)
 }
 static void CmdList_Fill(void)
 {
+    if (g_hTab) InvalidateRect(g_hTab, NULL, FALSE); /* item counts on the tabs */
     SendMessageW(g_hCmdList,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(g_hCmdList);
     g_cmdGrpCount=0;
@@ -380,13 +413,14 @@ static void UI_GestureThumbnails(void)
         for(int n=0;chain[n] && count<64;n++){int d=chain[n]-'0';if(d<0 || d>7)continue;points[count].x=points[count-1].x+dx[d];points[count].y=points[count-1].y+dy[d];if(points[count].x<minX)minX=points[count].x;if(points[count].x>maxX)maxX=points[count].x;if(points[count].y<minY)minY=points[count].y;if(points[count].y>maxY)maxY=points[count].y;count++;}
         int span=maxX-minX;if(maxY-minY>span)span=maxY-minY;if(span<1)span=1;
         for(int n=0;n<count;n++){points[n].x=SCALE(3)+MulDiv(points[n].x-minX,size-SCALE(6),span);points[n].y=SCALE(3)+MulDiv(points[n].y-minY,size-SCALE(6),span);}
-        HPEN pen=CreatePen(PS_SOLID,SCALE(2),RGB(0,110,210)),oldPen=SelectObject(dc,pen);if(count>1)Polyline(dc,points,count);SelectObject(dc,oldPen);DeleteObject(pen);
+        HPEN pen=CreatePen(PS_SOLID,SCALE(2),UI_Skin()->pop?UI_Skin()->text:UI_Skin()->accent),oldPen=SelectObject(dc,pen);if(count>1)Polyline(dc,points,count);SelectObject(dc,oldPen);DeleteObject(pen);
         SelectObject(dc,old);ImageList_AddMasked(images,bitmap,GetSysColor(COLOR_WINDOW));DeleteObject(bitmap);
     }
     DeleteDC(dc);ReleaseDC(NULL,screen);ListView_SetImageList(g_hGesList,images,LVSIL_SMALL);if(g_gestureImages)ImageList_Destroy(g_gestureImages);g_gestureImages=images;
 }
 static void GesList_Fill(void)
 {
+    if (g_hTab) InvalidateRect(g_hTab, NULL, FALSE); /* item counts on the tabs */
     ListView_DeleteAllItems(g_hGesList);
     UI_GestureThumbnails();
     int row=0;
@@ -410,6 +444,7 @@ static void GesList_Fill(void)
 }
 static void HkList_Fill(void)
 {
+    if (g_hTab) InvalidateRect(g_hTab, NULL, FALSE); /* item counts on the tabs */
     ListView_DeleteAllItems(g_hHkList); int row=0;
     for (int i=0;i<g_cfg.hotkeyCount;i++) {
         HotkeyDef *h=&g_cfg.hotkeys[i];
@@ -425,28 +460,133 @@ static void HkList_Fill(void)
         UI_ListText(g_hHkList,row,3,(LPWSTR)(h->enabled?SC_Text(L"Yes",L"是"):SC_Text(L"No",L"否")));row++;
     }
 }
-static void UI_FillCommandChoice(HWND combo,int selected)
+/* Command choice: an editable combo box listing the fixed actions and every
+   command as "name · group (#id)". Typing narrows the list to the entries
+   that contain the typed text. */
+#define UI_CHOICE_CAP (SC_NAME_CAP+SC_GROUP_CAP+32)
+static int g_choiceBusy; /* the list and its text are being rebuilt here, not edited by the user */
+
+/* Adds the entries containing filter and selects the one for the command ID. */
+static void UI_AddCommandChoices(HWND combo,const wchar_t *filter,int selected)
 {
-    SendMessageW(combo,CB_RESETCONTENT,0,0);
     const int ids[]={CMDID_DASHBOARD,CMDID_SETTINGS,CMDID_TOGGLE,CMDID_CMDPROMPT,CMDID_POWERSHELL};
     const wchar_t *names[]={SC_Text(L"Dashboard",L"仪表盘"),SC_Text(L"Settings",L"设置"),SC_Text(L"Enable / pause",L"启用 / 暂停"),L"Command Prompt",L"PowerShell"};
     int selectedRow=-1;
-    for (int i=0;i<5;i++) {int r=(int)SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)names[i]);SendMessageW(combo,CB_SETITEMDATA,r,ids[i]);if(ids[i]==selected)selectedRow=r;}
+    for (int i=0;i<5;i++) {
+        if (!UI_Contains(names[i],filter)) continue;
+        int r=(int)SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)names[i]);SendMessageW(combo,CB_SETITEMDATA,r,ids[i]);if(ids[i]==selected)selectedRow=r;
+    }
     for (int i=0;i<g_cfg.commandCount;i++) {
-        wchar_t name[SC_NAME_CAP],group[SC_GROUP_CAP],display[SC_NAME_CAP+SC_GROUP_CAP+32];
+        wchar_t name[SC_NAME_CAP],group[SC_GROUP_CAP],display[UI_CHOICE_CAP];
         Command *c=&g_cfg.commands[i];SC_WideFromUtf8(name,SC_NAME_CAP,c->name);
-        swprintf(display,sizeof(display)/sizeof(*display),L"%ls  ·  %ls  (#%d)",name,UI_GroupLabel(c->group,group,SC_GROUP_CAP),c->id);
+        swprintf(display,UI_CHOICE_CAP,L"%ls  ·  %ls  (#%d)",name,UI_GroupLabel(c->group,group,SC_GROUP_CAP),c->id);
+        if (!UI_Contains(display,filter)) continue;
         int r=(int)SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)display);SendMessageW(combo,CB_SETITEMDATA,r,c->id);if(c->id==selected)selectedRow=r;
     }
     SendMessageW(combo,CB_SETCURSEL,selectedRow,0);
 }
+static void UI_FillCommandChoice(HWND combo,int selected)
+{
+    g_choiceBusy=1;
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    UI_AddCommandChoices(combo,L"",selected);
+    g_choiceBusy=0;
+}
+/* The entry the box shows: the one whose text is the text in the box. An
+   entry merely highlighted in the open list while other text is typed is not
+   chosen yet. */
+static int UI_ChoiceRow(HWND combo)
+{
+    wchar_t typed[UI_CHOICE_CAP];
+    if (GetWindowTextLengthW(combo)>=UI_CHOICE_CAP || !GetWindowTextW(combo,typed,UI_CHOICE_CAP)) return -1;
+    return (int)SendMessageW(combo,CB_FINDSTRINGEXACT,(WPARAM)-1,(LPARAM)typed);
+}
+/* An open list keeps the height it opened with; fit it to the entries left. */
+static void UI_FitChoiceList(HWND combo)
+{
+    COMBOBOXINFO info={0};info.cbSize=sizeof(info);
+    MONITORINFO monitor={0};monitor.cbSize=sizeof(monitor);
+    RECT list,client,field;
+    if (!GetComboBoxInfo(combo,&info) || !info.hwndList || !IsWindowVisible(info.hwndList) ||
+        !GetWindowRect(info.hwndList,&list) || !GetClientRect(info.hwndList,&client) ||
+        !GetWindowRect(combo,&field) ||
+        !GetMonitorInfoW(MonitorFromRect(&field,MONITOR_DEFAULTTONEAREST),&monitor)) return;
+    int rows=(int)SendMessageW(combo,CB_GETCOUNT,0,0),limit=(int)SendMessageW(combo,CB_GETMINVISIBLE,0,0);
+    if (limit<1) limit=30;
+    if (rows>limit) rows=limit;
+    if (rows<1) rows=1;
+    int height=rows*(int)SendMessageW(combo,CB_GETITEMHEIGHT,0,0)+(list.bottom-list.top-client.bottom);
+    /* It opened upward when there was no room below the field. */
+    int above=list.top<field.top;
+    int room=above?list.bottom-monitor.rcWork.top:monitor.rcWork.bottom-list.top;
+    if (height>room) height=room;
+    SetWindowPos(info.hwndList,NULL,list.left,above?list.bottom-height:list.top,list.right-list.left,height,
+        SWP_NOZORDER|SWP_NOACTIVATE);
+}
+/* The typed text changed: list only the entries that contain it. */
+static void UI_FilterCommandChoice(HWND combo)
+{
+    if (g_choiceBusy || UI_ChoiceRow(combo)>=0 || GetWindowTextLengthW(combo)>=UI_CHOICE_CAP) return;
+    wchar_t typed[UI_CHOICE_CAP];
+    GetWindowTextW(combo,typed,UI_CHOICE_CAP);
+    DWORD start=0,end=0;SendMessageW(combo,CB_GETEDITSEL,(WPARAM)&start,(LPARAM)&end);
+    COMBOBOXINFO info={0};info.cbSize=sizeof(info);GetComboBoxInfo(combo,&info);
+    int open=(int)SendMessageW(combo,CB_GETDROPPEDSTATE,0,0);
+    g_choiceBusy=1;
+    if (info.hwndList) SendMessageW(info.hwndList,WM_SETREDRAW,FALSE,0);
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    UI_AddCommandChoices(combo,typed,CMDID_NONE);
+    if (info.hwndList) SendMessageW(info.hwndList,WM_SETREDRAW,TRUE,0);
+    int count=(int)SendMessageW(combo,CB_GETCOUNT,0,0);
+    /* An opening list completes the text to the first entry beginning with
+       it. Rebuilding has emptied the text; open the list before restoring it. */
+    if (count && !open && typed[0]) SendMessageW(combo,CB_SHOWDROPDOWN,TRUE,0);
+    else if (!count && open) SendMessageW(combo,CB_SHOWDROPDOWN,FALSE,0);
+    else if (open) UI_FitChoiceList(combo);
+    SetWindowTextW(combo,typed);
+    SendMessageW(combo,CB_SETEDITSEL,0,MAKELPARAM(start,end));
+    if (count && info.hwndList) {
+        /* Enter takes the highlighted entry. A closing list completes the
+           text to the first entry beginning with it, so highlight that one;
+           failing that, the first entry. Empty text highlights nothing. */
+        LRESULT row=typed[0]?SendMessageW(combo,CB_FINDSTRING,(WPARAM)-1,(LPARAM)typed):CB_ERR;
+        SendMessageW(info.hwndList,LB_SETCURSEL,typed[0] && row<0?0:(WPARAM)row,0);
+        InvalidateRect(info.hwndList,NULL,TRUE);
+        /* Typing hides the pointer, and the open list, which holds the mouse
+           capture, would keep it hidden. */
+        if (SendMessageW(combo,CB_GETDROPPEDSTATE,0,0)) SetCursor(LoadCursor(NULL,IDC_ARROW));
+    }
+    g_choiceBusy=0;
+}
+/* Notifications from a command choice. Returns 1 when one was handled. */
+static int UI_CommandChoiceNotify(HWND combo,int code)
+{
+    if (g_choiceBusy) return code==CBN_EDITCHANGE || code==CBN_DROPDOWN || code==CBN_SELENDOK;
+    if (code==CBN_EDITCHANGE) { UI_FilterCommandChoice(combo); return 1; }
+    if (code==CBN_SELENDOK) {
+        /* Enter in the open list chooses its highlighted entry. */
+        int row=(int)SendMessageW(combo,CB_GETCURSEL,0,0);
+        if (row>=0 && UI_ChoiceRow(combo)!=row) { g_choiceBusy=1;SendMessageW(combo,CB_SETCURSEL,row,0);g_choiceBusy=0; }
+        return 1;
+    }
+    if (code==CBN_DROPDOWN) {
+        /* Opening the list of a chosen command shows every command again. */
+        int row=UI_ChoiceRow(combo);
+        if (row>=0 && SendMessageW(combo,CB_GETCOUNT,0,0)<5+g_cfg.commandCount)
+            UI_FillCommandChoice(combo,(int)SendMessageW(combo,CB_GETITEMDATA,row,0));
+        return 1;
+    }
+    return 0;
+}
 static int UI_ChoiceCommand(HWND parent,HWND combo)
 {
-    int r=(int)SendMessageW(combo,CB_GETCURSEL,0,0);
+    int r=UI_ChoiceRow(combo);
     if (r>=0) return (int)SendMessageW(combo,CB_GETITEMDATA,r,0);
     char name[SC_NAME_CAP];
     if (!UI_ReadUtf8(parent,combo,name,sizeof(name))) return CMDID_NONE;
     int id=CmdNameToId(name);
+    /* Typed text that leaves one entry in the list names that entry. */
+    if (!id && name[0] && SendMessageW(combo,CB_GETCOUNT,0,0)==1) id=(int)SendMessageW(combo,CB_GETITEMDATA,0,0);
     if (!id) {MessageBoxW(parent,SC_Text(L"Choose an existing command from the list.",L"请从列表中选择已有命令。"),L"ShortCutter",MB_OK|MB_ICONWARNING);SetFocus(combo);}
     return id;
 }
@@ -469,7 +609,7 @@ static void UI_EndEditor(HWND window)
 
 /* Command edits resolve a stable ID at commit; the parent is disabled while editing. */
 static HWND g_hCmdDlg,g_hCmdDlgName,g_hCmdDlgType,g_hCmdDlgPath,g_hCmdDlgKeys,g_hCmdDlgGroup;
-static int g_cmdEditIdx=-1,g_cmdEditId;
+static int g_cmdEditId;
 static char g_cmdKeySeq[SC_KEYS_CAP];
 static KeyRecording g_cmdRecording;
 static HHOOK g_cmdRecordHook;
@@ -488,6 +628,14 @@ static void Cmd_RecordPreview(void)
     }
 }
 
+/* The dialog paints each field's rounded outline around its edit, beyond the
+   edit's own rectangle. Hiding, showing, enabling or disabling an edit does
+   not repaint that outline, so erase the whole dialog after such a change. */
+static void CmdDlg_Repaint(void)
+{
+    RedrawWindow(g_hCmdDlg,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+}
+
 static void Cmd_RecordStop(void)
 {
     if (!g_cmdRecordHook) return;
@@ -498,6 +646,7 @@ static void Cmd_RecordStop(void)
     if (g_cmdRecording.hasEvent) SC_CopyUtf8(g_cmdKeySeq,sizeof(g_cmdKeySeq),g_cmdRecording.sequence);
     const int ids[]={CID_CMD_DLG_NAME,CID_CMD_DLG_TYPE,CID_CMD_DLG_GROUP,CID_CMD_DLG_CLEAR,101};
     for (size_t i=0;i<sizeof(ids)/sizeof(ids[0]);i++) EnableWindow(GetDlgItem(g_hCmdDlg,ids[i]),TRUE);
+    CmdDlg_Repaint();
     SetWindowTextW(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_RECORD),SC_Text(L"Start recording",L"开始录制"));
     SetWindowTextW(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_HINT),g_cmdRecordFull?
         SC_Text(L"Recording limit reached. The captured keys have been kept.",L"已达录制上限，已保留录制的按键。"):
@@ -537,6 +686,7 @@ static void Cmd_RecordStart(void)
     }
     const int ids[]={CID_CMD_DLG_NAME,CID_CMD_DLG_TYPE,CID_CMD_DLG_GROUP,CID_CMD_DLG_CLEAR,101};
     for (size_t i=0;i<sizeof(ids)/sizeof(ids[0]);i++) EnableWindow(GetDlgItem(g_hCmdDlg,ids[i]),FALSE);
+    CmdDlg_Repaint();
     SetWindowTextW(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_RECORD),SC_Text(L"Stop recording",L"停止录制"));
     SetWindowTextW(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_HINT),SC_Text(
         L"Recording… Press keys, then click Stop recording. Keyboard shortcuts are captured here. Switching windows stops recording.",
@@ -558,6 +708,7 @@ static void CmdDlg_UpdateFields(void)
     SetWindowTextW(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_HINT),type==CMD_KEYS?
         SC_Text(L"Click Start recording, then press your keys. Click Stop recording to finish. Recording again replaces this sequence.",L"点击“开始录制”后按下所需按键，点击“停止录制”结束。重新录制会替换当前序列。"):
         SC_Text(L"Documents and links always open normally. Existing-instance activation applies to executable files only.",L"文档和链接始终正常打开。“激活已有窗口”仅用于可执行程序。"));
+    CmdDlg_Repaint();
 }
 static HWND Cmd_Field(HWND parent,const wchar_t *kind,const wchar_t *caption,int id,int x,int y,int w,int h,DWORD extra)
 {
@@ -574,6 +725,7 @@ static int UI_ValidFileName(const wchar_t *name)
 }
 static LRESULT CALLBACK CmdDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
 {
+    { LRESULT skinned; if (UI_SkinDialog(hWnd, msg, wp, lp, &skinned)) return skinned; }
     switch(msg){
     case WM_CREATE:{
         g_hCmdDlg=hWnd;
@@ -581,11 +733,11 @@ static LRESULT CALLBACK CmdDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
         Cmd_Field(hWnd,L"STATIC",SC_Text(L"Name:",L"名称："),0,20,20,66,24,0);
         g_hCmdDlgName=Cmd_Field(hWnd,L"EDIT",L"",CID_CMD_DLG_NAME,92,18,410,24,WS_TABSTOP|ES_AUTOHSCROLL);
         Cmd_Field(hWnd,L"STATIC",SC_Text(L"Type:",L"类型："),0,20,56,66,24,0);
-        g_hCmdDlgType=Cmd_Field(hWnd,L"COMBOBOX",L"",CID_CMD_DLG_TYPE,92,54,98,160,WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL);
+        g_hCmdDlgType=Cmd_Field(hWnd,L"COMBOBOX",L"",CID_CMD_DLG_TYPE,92,54,98,160,WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL);
         const wchar_t *types[]={SC_Text(L"Run",L"运行"),SC_Text(L"Keys",L"按键"),SC_Text(L"Script",L"脚本")};
         for(int i=0;i<3;i++)SendMessageW(g_hCmdDlgType,CB_ADDSTRING,0,(LPARAM)types[i]);
         Cmd_Field(hWnd,L"STATIC",SC_Text(L"Group:",L"分组："),0,212,56,62,24,0);
-        g_hCmdDlgGroup=Cmd_Field(hWnd,L"COMBOBOX",L"",CID_CMD_DLG_GROUP,278,54,224,160,WS_TABSTOP|CBS_DROPDOWN|WS_VSCROLL);
+        g_hCmdDlgGroup=Cmd_Field(hWnd,L"COMBOBOX",L"",CID_CMD_DLG_GROUP,278,54,224,160,WS_TABSTOP|CBS_DROPDOWN|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL);
         for(int i=0;i<g_cmdGrpCount;i++){wchar_t group[SC_GROUP_CAP];SC_WideFromUtf8(group,SC_GROUP_CAP,g_cmdGrpNames[i]);SendMessageW(g_hCmdDlgGroup,CB_ADDSTRING,0,(LPARAM)group);}
         Cmd_Field(hWnd,L"STATIC",SC_Text(L"Target:",L"目标："),5112,20,94,66,24,0);
         g_hCmdDlgPath=Cmd_Field(hWnd,L"EDIT",L"",CID_CMD_DLG_PATH,92,92,312,24,WS_TABSTOP|ES_AUTOHSCROLL);
@@ -612,12 +764,15 @@ static LRESULT CALLBACK CmdDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
             SendDlgItemMessageW(hWnd,CID_CMD_DLG_ACTIVATE,BM_SETCHECK,c->activateExisting?BST_CHECKED:BST_UNCHECKED,0);
             SendDlgItemMessageW(hWnd,CID_CMD_DLG_CONFIRM,BM_SETCHECK,c->confirmBeforeRun?BST_CHECKED:BST_UNCHECKED,0);
             SendDlgItemMessageW(hWnd,CID_CMD_DLG_ADMIN,BM_SETCHECK,c->runAsAdmin?BST_CHECKED:BST_UNCHECKED,0);
-            if(c->locked){EnableWindow(g_hCmdDlgType,FALSE);EnableWindow(g_hCmdDlgPath,FALSE);EnableWindow(GetDlgItem(hWnd,CID_CMD_DLG_RECORD),FALSE);EnableWindow(GetDlgItem(hWnd,CID_CMD_DLG_CLEAR),FALSE);EnableWindow(GetDlgItem(hWnd,CID_CMD_DLG_BROWSE),FALSE);}
+            if(c->locked){EnableWindow(g_hCmdDlgType,FALSE);EnableWindow(g_hCmdDlgPath,FALSE);EnableWindow(GetDlgItem(hWnd,CID_CMD_DLG_BROWSE),FALSE);}
         }else{SendMessageW(g_hCmdDlgType,CB_SETCURSEL,CMD_RUN,0);SetWindowTextW(g_hCmdDlgGroup,L"Apps");SendDlgItemMessageW(hWnd,CID_CMD_DLG_ACTIVATE,BM_SETCHECK,BST_CHECKED,0);}
-        EnumChildWindows(hWnd,UI_SetFont,(LPARAM)font);CmdDlg_UpdateFields();Cmd_RecordPreview();return 0;
+        EnumChildWindows(hWnd,UI_SetFont,(LPARAM)font);
+        SetPropW(GetDlgItem(hWnd,CID_CMD_DLG_HINT),L"SC_SkinSecondary",(HANDLE)1);
+        SkinUi_AttachDialog(hWnd);
+        CmdDlg_UpdateFields();Cmd_RecordPreview();return 0;
     }
     case WM_COMMAND:
-        if(LOWORD(wp)==CID_CMD_DLG_RECORD){if(g_cmdRecordHook)Cmd_RecordStop();else if(IsWindowEnabled(GetDlgItem(hWnd,CID_CMD_DLG_RECORD)))Cmd_RecordStart();return 0;}
+        if(LOWORD(wp)==CID_CMD_DLG_RECORD){if(g_cmdRecordHook)Cmd_RecordStop();else Cmd_RecordStart();return 0;}
         if(LOWORD(wp)==CID_CMD_DLG_CLEAR && IsWindowEnabled(GetDlgItem(hWnd,CID_CMD_DLG_CLEAR))){g_cmdKeySeq[0]=0;Cmd_RecordPreview();return 0;}
         if(LOWORD(wp)==CID_CMD_DLG_TYPE && HIWORD(wp)==CBN_SELCHANGE){CmdDlg_UpdateFields();return 0;}
         if(LOWORD(wp)==CID_CMD_DLG_BROWSE){
@@ -663,7 +818,7 @@ static LRESULT CALLBACK CmdDlgProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp)
 static void CmdDlg_Show(HWND parent,int idx)
 {
     if(g_hCmdDlg){SetForegroundWindow(g_hCmdDlg);return;}if(!UI_BeginEditor(parent))return;
-    g_cmdEditIdx=idx;g_cmdEditId=idx>=0 && idx<g_cfg.commandCount?g_cfg.commands[idx].id:0;
+    g_cmdEditId=idx>=0 && idx<g_cfg.commandCount?g_cfg.commands[idx].id:0;
     static BOOL registered;if(!registered){WNDCLASSEXW wc={0};wc.cbSize=sizeof(wc);wc.lpfnWndProc=CmdDlgProc;wc.hInstance=g_hInst;wc.hCursor=LoadCursor(NULL,IDC_ARROW);wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);wc.lpszClassName=L"SC_CmdDlg";RegisterClassExW(&wc);registered=TRUE;}
     g_hCmdDlg=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,L"SC_CmdDlg",g_cmdEditId?SC_Text(L"Edit command",L"编辑命令"):SC_Text(L"New command",L"新建命令"),WS_POPUP|WS_CAPTION|WS_SYSMENU|WS_VISIBLE,0,0,SCALE(536),SCALE(430),parent,NULL,g_hInst,NULL);
     if(g_hCmdDlg){EnableWindow(parent,FALSE);UI_CenterOwned(g_hCmdDlg,parent);SetFocus(g_hCmdDlgName);}
@@ -677,7 +832,6 @@ static int    g_recPtCount = 0;
 static POINT  g_recSamples[3][500];
 static int    g_recSampleCounts[3];
 static char   g_recSampleChains[3][64];
-static int    g_recSampleChainLens[3];
 static int    g_recTotalSamples = 0;
 static HWND   g_hRecChain = NULL, g_hRecSampLabel = NULL;
 static HWND   g_hRecDlg = NULL, g_hRecCanvas, g_hRecName, g_hRecMod, g_hRecCmdEdit, g_hRecZone;
@@ -708,8 +862,7 @@ static void RecDlg_UpdateChain(void)
     int box = (maxX-minX) > (maxY-minY) ? (maxX-minX) : (maxY-minY);
     int dist = box / 20; if (dist<5) dist=5; if (dist>50) dist=50;
     int dsCnt = Gesture_Downsample(g_recPts, g_recPtCount, ds, 500, dist);
-    int cl = Gesture_EncodeChain(ds, dsCnt, g_recSampleChains[g_recTotalSamples], 63);
-    g_recSampleChainLens[g_recTotalSamples] = cl;
+    Gesture_EncodeChain(ds, dsCnt, g_recSampleChains[g_recTotalSamples], 63);
     /* 拷贝点数据 */
     g_recSampleCounts[g_recTotalSamples] = g_recPtCount;
     memcpy(g_recSamples[g_recTotalSamples], g_recPts, sizeof(POINT)*g_recPtCount);
@@ -763,12 +916,13 @@ static LRESULT CALLBACK RecCanvasProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC hdc = BeginPaint(hWnd, &ps);
         RECT rc; GetClientRect(hWnd, &rc);
-        FillRect(hdc, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
-        if(!g_recPtCount && !g_recTotalSamples){SetBkMode(hdc,TRANSPARENT);SetTextColor(hdc,RGB(110,110,110));HFONT old=SelectObject(hdc,(HFONT)SendMessageW(hWnd,WM_GETFONT,0,0));DrawTextW(hdc,SC_Text(L"Right-drag here · up to 3 samples",L"在这里按住右键绘制 · 最多 3 个采样"),-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);SelectObject(hdc,old);}
+        const UiSkin *skin = UI_Skin();
+        Skin_ColorRect(hdc, rc, skin->card);
+        if(!g_recPtCount && !g_recTotalSamples){SetBkMode(hdc,TRANSPARENT);SetTextColor(hdc,skin->secondary);HFONT old=SelectObject(hdc,(HFONT)SendMessageW(hWnd,WM_GETFONT,0,0));DrawTextW(hdc,SC_Text(L"Right-drag here · up to 3 samples",L"在这里按住右键绘制 · 最多 3 个采样"),-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);SelectObject(hdc,old);}
         /* 已存储的采样（灰色细线） */
         for (int s = 0; s < g_recTotalSamples; s++) {
             if (g_recSampleCounts[s] > 1) {
-                HPEN pen = CreatePen(PS_SOLID, 2, RGB(180,180,180));
+                HPEN pen = CreatePen(PS_SOLID, 2, skin->pop ? RGB(190,180,150) : RGB(190,190,196));
                 HPEN old = SelectObject(hdc, pen);
                 MoveToEx(hdc, g_recSamples[s][0].x, g_recSamples[s][0].y, NULL);
                 for (int i = 1; i < g_recSampleCounts[s]; i++)
@@ -776,9 +930,9 @@ static LRESULT CALLBACK RecCanvasProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
                 SelectObject(hdc, old); DeleteObject(pen);
             }
         }
-        /* 当前录制（蓝色粗线） */
+        /* 当前录制（粗线） */
         if (g_recPtCount > 1) {
-            HPEN pen = CreatePen(PS_SOLID, 3, RGB(0,100,200));
+            HPEN pen = CreatePen(PS_SOLID, 3, skin->pop ? skin->text : skin->accent);
             HPEN old = SelectObject(hdc, pen);
             MoveToEx(hdc, g_recPts[0].x, g_recPts[0].y, NULL);
             for (int i = 1; i < g_recPtCount; i++) LineTo(hdc, g_recPts[i].x, g_recPts[i].y);
@@ -786,8 +940,8 @@ static LRESULT CALLBACK RecCanvasProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         /* 起点标记 */
         if (g_recPtCount > 0) {
-            HPEN rp = CreatePen(PS_SOLID, 1, RGB(200,50,50));
-            HBRUSH rb = CreateSolidBrush(RGB(200,50,50));
+            HPEN rp = CreatePen(PS_SOLID, 1, skin->error);
+            HBRUSH rb = CreateSolidBrush(skin->error);
             HPEN oldPen=SelectObject(hdc,rp); HBRUSH oldBrush=SelectObject(hdc,rb);
             Ellipse(hdc, g_recPts[0].x-3, g_recPts[0].y-3, g_recPts[0].x+3, g_recPts[0].y+3);
             SelectObject(hdc,oldPen); SelectObject(hdc,oldBrush); DeleteObject(rb); DeleteObject(rp);
@@ -795,8 +949,8 @@ static LRESULT CALLBACK RecCanvasProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             /* 不在录制中时显示最后一个采样的起点 */
             int ls = g_recTotalSamples - 1;
             if (g_recSampleCounts[ls] > 0) {
-                HPEN rp = CreatePen(PS_SOLID, 1, RGB(200,50,50));
-                HBRUSH rb = CreateSolidBrush(RGB(200,50,50));
+                HPEN rp = CreatePen(PS_SOLID, 1, skin->error);
+                HBRUSH rb = CreateSolidBrush(skin->error);
                 HPEN oldPen=SelectObject(hdc,rp); HBRUSH oldBrush=SelectObject(hdc,rb);
                 Ellipse(hdc, g_recSamples[ls][0].x-3, g_recSamples[ls][0].y-3,
                         g_recSamples[ls][0].x+3, g_recSamples[ls][0].y+3);
@@ -811,6 +965,7 @@ static LRESULT CALLBACK RecCanvasProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    { LRESULT skinned; if (UI_SkinDialog(hWnd, msg, wp, lp, &skinned)) return skinned; }
     switch (msg) {
     case WM_CREATE: {
         HFONT hf = UI_CreateFont();
@@ -828,9 +983,11 @@ static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         int y = SCALE(168);
         g_hRecSampLabel = CreateWindowExW(0, L"STATIC", SC_Text(L"Sample: 0/3", L"采样：0/3"),
             WS_CHILD|WS_VISIBLE|SS_LEFT,
-            left,y+SCALE(3),right-left-SCALE(126),SCALE(20), hWnd, NULL, g_hInst, NULL);
+            left,y+SCALE(3),right-left-SCALE(189),SCALE(20), hWnd, NULL, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Record", L"录制"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
-            right-SCALE(118),y,SCALE(55),SCALE(22), hWnd, (HMENU)103, g_hInst, NULL);
+            right-SCALE(181),y,SCALE(55),SCALE(22), hWnd, (HMENU)103, g_hInst, NULL);
+        CreateWindowExW(0, L"BUTTON", SC_Text(L"Undo", L"撤销"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
+            right-SCALE(118),y,SCALE(55),SCALE(22), hWnd, (HMENU)105, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Clear", L"清空"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
             right-SCALE(55),y,SCALE(55),SCALE(22), hWnd, (HMENU)104, g_hInst, NULL);
         y = SCALE(195);
@@ -850,32 +1007,32 @@ static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         CreateWindowExW(0, L"STATIC", SC_Text(L"Mod:", L"修饰"), WS_CHILD|WS_VISIBLE|SS_LEFT,
             left,y+SCALE(2),SCALE(44),SCALE(18), hWnd, NULL, g_hInst, NULL);
         g_hRecMod = CreateWindowExW(0, L"COMBOBOX", NULL,
-            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
             fieldLeft,y,SCALE(108),SCALE(100), hWnd, (HMENU)CID_REC_MOD, g_hInst, NULL);
         SendMessageW(g_hRecMod, WM_SETFONT, (WPARAM)hf, TRUE);
         CreateWindowExW(0, L"STATIC", SC_Text(L"Zone:", L"区域"), WS_CHILD|WS_VISIBLE|SS_LEFT,
             SCALE(184),y+SCALE(2),SCALE(44),SCALE(18), hWnd, NULL, g_hInst, NULL);
         g_hRecZone = CreateWindowExW(0, L"COMBOBOX", NULL,
-            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
             SCALE(232),y,right-SCALE(232),SCALE(150), hWnd, (HMENU)CID_REC_ZONE, g_hInst, NULL);
         SendMessageW(g_hRecZone, WM_SETFONT, (WPARAM)hf, TRUE);
         for (int zi = 0; zi < ZONE_COUNT; zi++)
             SendMessageW(g_hRecZone, CB_ADDSTRING, 0, (LPARAM)ZoneName(zi));
         SendMessageW(g_hRecZone, CB_SETCURSEL, 0, 0);
-        { const wchar_t *ms[]={SC_Text(L"None", L"无"),L"Ctrl",L"Shift",L"Alt",L"Win",L"Ctrl+Shift",L"Ctrl+Alt",L"Alt+Shift",L"X1",L"X2"};
-          int vs[]={0,1,4,2,8,5,3,6,0x10,0x20};
-          for (int i=0;i<10;i++) { int ix=(int)SendMessageW(g_hRecMod,CB_ADDSTRING,0,(LPARAM)ms[i]);
+        { const wchar_t *ms[]={SC_Text(L"None", L"无"),L"Ctrl",L"Shift",L"Alt",L"Win",L"Ctrl+Shift",L"Ctrl+Alt",L"Alt+Shift"};
+          int vs[]={0,1,4,2,8,5,3,6};
+          for (int i=0;i<8;i++) { int ix=(int)SendMessageW(g_hRecMod,CB_ADDSTRING,0,(LPARAM)ms[i]);
               SendMessageW(g_hRecMod,CB_SETITEMDATA,ix,vs[i]); } }
         y+=SCALE(28);
         CreateWindowExW(0, L"STATIC", SC_Text(L"Cmd:", L"命令"), WS_CHILD|WS_VISIBLE|SS_LEFT,
             left,y+SCALE(2),SCALE(45),SCALE(18), hWnd, NULL, g_hInst, NULL);
         g_hRecCmdEdit = CreateWindowExW(0, L"COMBOBOX", L"",
-            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWN|WS_VSCROLL,
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWN|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
             fieldLeft,y,right-fieldLeft,SCALE(180), hWnd, (HMENU)5204, g_hInst, NULL);
         UI_FillCommandChoice(g_hRecCmdEdit,g_recEditIdx>=0?g_cfg.gestures[g_recEditIdx].commandId:CMDID_NONE);
         SendMessageW(g_hRecCmdEdit, WM_SETFONT, (WPARAM)hf, TRUE); y+=SCALE(28);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Enabled", L"启用"), WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
-            SCALE(12),y+SCALE(2),SCALE(80),SCALE(20), hWnd, (HMENU)CID_REC_ENABLED, g_hInst, NULL);
+            SCALE(12),y+SCALE(2),SCALE(120),SCALE(24), hWnd, (HMENU)CID_REC_ENABLED, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"OK", L"确定"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
             right-SCALE(184),y+SCALE(2),SCALE(88),SCALE(26), hWnd, (HMENU)101, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Cancel", L"取消"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
@@ -896,7 +1053,6 @@ static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_recTotalSamples = g->chainCount>3?3:g->chainCount;
                 for (int s = 0; s < g_recTotalSamples; s++) {
                     SC_CopyUtf8(g_recSampleChains[s],sizeof(g_recSampleChains[s]),g->chains[s]);
-                    g_recSampleChainLens[s] = (int)strlen(g->chains[s]);
                     /* 从 ptsStr 恢复点数据 */
                     if (g->ptsStr[s][0]) {
                         int p = 0;
@@ -922,9 +1078,13 @@ static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(g_hRecZone, CB_SETCURSEL, 0, 0); /* 默认 Main */
             SendMessageW(GetDlgItem(hWnd,CID_REC_ENABLED),BM_SETCHECK,BST_CHECKED,0);
         }
+        SetPropW(g_hRecCanvas,L"SC_SkinPanel",(HANDLE)1);
+        SetPropW(g_hRecSampLabel,L"SC_SkinSecondary",(HANDLE)1);
+        SkinUi_AttachDialog(hWnd);
         return 0;
     }
     case WM_COMMAND:
+        if ((HWND)lp == g_hRecCmdEdit && UI_CommandChoiceNotify(g_hRecCmdEdit, HIWORD(wp))) return 0;
         if (LOWORD(wp) == 103) { /* Record 按钮 — 提示在画布上右键绘制 */
             if (g_recTotalSamples >= 3)
                 { MessageBoxW(hWnd, SC_Text(L"Max 3 samples reached.", L"最多可录制 3 个采样。"), L"ShortCutter", MB_OK|MB_ICONINFORMATION); return 0; }
@@ -937,6 +1097,16 @@ static LRESULT CALLBACK RecDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             memset(g_recSampleChains, 0, sizeof(g_recSampleChains));
             SetWindowTextA(g_hRecChain, "");
             SetWindowTextW(g_hRecSampLabel, SC_Text(L"Sample: 0/3", L"采样：0/3"));
+            InvalidateRect(g_hRecCanvas, NULL, TRUE);
+            return 0; }
+        if (LOWORD(wp) == 105) { /* Undo: drop the latest sample, keep the earlier ones */
+            if (g_recording || !g_recTotalSamples) return 0;
+            g_recTotalSamples--; g_recPtCount = 0;
+            g_recSampleCounts[g_recTotalSamples] = 0;
+            g_recSampleChains[g_recTotalSamples][0] = 0;
+            RecDlg_ShowChains();
+            wchar_t wb[32]; swprintf(wb, 32, SC_Text(L"Sample: %d/3", L"采样：%d/3"), g_recTotalSamples);
+            SetWindowTextW(g_hRecSampLabel, wb);
             InvalidateRect(g_hRecCanvas, NULL, TRUE);
             return 0; }
         if (LOWORD(wp) == 101) { /* OK */
@@ -990,7 +1160,6 @@ static void RecDlg_Show(HWND hParent, int idx)
 {
     if (g_hRecDlg) { SetForegroundWindow(g_hRecDlg); return; }
     if(!UI_BeginEditor(hParent))return;
-    Gesture_Cancel();
     g_recEditIdx = idx; g_recording = 0; g_recPtCount = 0;
     g_recTotalSamples = 0;
     memset(g_recSampleCounts, 0, sizeof(g_recSampleCounts));
@@ -1035,20 +1204,45 @@ static void UI_KeyLabel(BYTE mods,BYTE vk,LPARAM keyData,char *out,size_t cap)
     swprintf(label,SC_LABEL_CAP,L"%ls%ls%ls%ls%ls",mods&SC_MOD_CTRL?L"Ctrl+":L"",mods&SC_MOD_ALT?L"Alt+":L"",mods&SC_MOD_SHIFT?L"Shift+":L"",mods&SC_MOD_WIN?L"Win+":L"",key);
     if(!SC_Utf8FromWide(out,cap,label))snprintf(out,cap,"VK %02X",vk);
 }
+/* A key button waits for a shortcut after a click: it is drawn highlighted
+   and asks for the key press. Otherwise it shows its shortcut, or the
+   invitation to click. */
+static void UI_KeyButtonWaiting(HWND button,int waiting,const char *label)
+{
+    if(waiting){SetPropW(button,L"SC_SkinKeyActive",(HANDLE)1);SetWindowTextW(button,SC_Text(L"Press a shortcut…",L"请按下快捷键…"));}
+    else {
+        RemovePropW(button,L"SC_SkinKeyActive");
+        if(label[0])UI_SetUtf8(button,label);else SetWindowTextW(button,SC_Text(L"Click to bind",L"点击绑定"));
+    }
+    InvalidateRect(button,NULL,TRUE);
+}
+/* A click on the key button starts waiting for a shortcut; the next key
+   press, or Escape, ends it. The character, repeats and release of that key
+   press arrive after it has ended and must not reach the dialog as input. */
+static int g_hkCapturing, g_hkKeyTaken;
+static void HkDlg_SetCapturing(int capturing)
+{g_hkCapturing=capturing;UI_KeyButtonWaiting(g_hHkDlgHK,capturing,g_hkCapLabel);}
 static LRESULT CALLBACK HkDlgHKProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data)
 {
     (void)id;(void)data;
-    if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN){
-        BYTE vk=(BYTE)wp;if(vk==VK_ESCAPE)return 0;if(UI_ModifierKey(vk))return 0;
-        g_hkCapMods=UI_CurrentMods();g_hkCapVk=vk;UI_KeyLabel(g_hkCapMods,vk,lp,g_hkCapLabel,sizeof(g_hkCapLabel));UI_SetUtf8(hWnd,g_hkCapLabel);return 0;
+    int keyDown=msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN,keyUp=msg==WM_KEYUP || msg==WM_SYSKEYUP;
+    if(g_hkKeyTaken && (keyDown || msg==WM_CHAR || msg==WM_SYSCHAR || msg==WM_DEADCHAR || msg==WM_SYSDEADCHAR))return 0;
+    if(g_hkKeyTaken && keyUp && !UI_ModifierKey((int)wp)){g_hkKeyTaken=0;return 0;}
+    if(keyDown && g_hkCapturing){
+        BYTE vk=(BYTE)wp;if(UI_ModifierKey(vk))return 0;
+        if(vk!=VK_ESCAPE){g_hkCapMods=UI_CurrentMods();g_hkCapVk=vk;UI_KeyLabel(g_hkCapMods,vk,lp,g_hkCapLabel,sizeof(g_hkCapLabel));}
+        g_hkKeyTaken=1;HkDlg_SetCapturing(0);return 0;
     }
-    if(msg==WM_RBUTTONUP){g_hkCapMods=g_hkCapVk=0;g_hkCapLabel[0]=0;SetWindowTextW(hWnd,SC_Text(L"Click to bind",L"点击绑定"));return 0;}
-    if(msg==WM_GETDLGCODE)return DLGC_WANTALLKEYS;
+    if(msg==WM_RBUTTONUP){g_hkCapMods=g_hkCapVk=0;g_hkCapLabel[0]=0;HkDlg_SetCapturing(0);return 0;}
+    if(msg==WM_KILLFOCUS){g_hkKeyTaken=0;if(g_hkCapturing)HkDlg_SetCapturing(0);}
+    if(msg==WM_GETDLGCODE)return g_hkCapturing || g_hkKeyTaken?DLGC_WANTALLKEYS:DLGC_BUTTON;
+    if(msg==WM_NCDESTROY)RemovePropW(hWnd,L"SC_SkinKeyActive");
     return DefSubclassProc(hWnd,msg,wp,lp);
 }
 
 static LRESULT CALLBACK HkDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    { LRESULT skinned; if (UI_SkinDialog(hWnd, msg, wp, lp, &skinned)) return skinned; }
     switch (msg) {
     case WM_CREATE: {
         HFONT hf = UI_CreateFont();
@@ -1069,32 +1263,37 @@ static LRESULT CALLBACK HkDlgProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         CreateWindowExW(0, L"STATIC", SC_Text(L"Cmd:", L"命令"), WS_CHILD|WS_VISIBLE,
             SCALE(15),SCALE(75),SCALE(55),SCALE(20), hWnd, NULL, g_hInst, NULL);
         g_hHkDlgCmdEdit = CreateWindowExW(0, L"COMBOBOX", L"",
-            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWN|WS_VSCROLL,
+            WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWN|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
             SCALE(75),SCALE(73),right-SCALE(75),SCALE(180), hWnd, (HMENU)5302, g_hInst, NULL);
         UI_FillCommandChoice(g_hHkDlgCmdEdit,g_hkEditIdx>=0?g_cfg.hotkeys[g_hkEditIdx].commandId:CMDID_NONE);
         SendMessageW(g_hHkDlgCmdEdit, WM_SETFONT, (WPARAM)hf, TRUE);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Enabled", L"启用"), WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
-            SCALE(15),SCALE(103),SCALE(80),SCALE(20), hWnd, (HMENU)CID_HK_DLG_EN, g_hInst, NULL);
+            SCALE(15),SCALE(103),SCALE(120),SCALE(26), hWnd, (HMENU)CID_HK_DLG_EN, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"OK", L"确定"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
             right-SCALE(184),SCALE(103),SCALE(88),SCALE(26), hWnd, (HMENU)101, g_hInst, NULL);
         CreateWindowExW(0, L"BUTTON", SC_Text(L"Cancel", L"取消"), WS_CHILD|WS_VISIBLE|WS_TABSTOP,
             right-SCALE(88),SCALE(103),SCALE(88),SCALE(26), hWnd, (HMENU)102, g_hInst, NULL);
         if (g_hkEditIdx >= 0 && g_hkEditIdx < g_cfg.hotkeyCount) {
             HotkeyDef *h = &g_cfg.hotkeys[g_hkEditIdx];
-            if (h->label[0]) UI_SetUtf8(g_hHkDlgHK,h->label);
-            else SetWindowTextW(g_hHkDlgHK, SC_Text(L"Click to bind", L"点击绑定"));
             g_hkCapMods = h->mods; g_hkCapVk = h->vk;
             SC_CopyUtf8(g_hkCapLabel,sizeof(g_hkCapLabel),h->label);
             UI_SetUtf8(g_hHkDlgDesc,h->description);
 
             SendMessageW(GetDlgItem(hWnd,CID_HK_DLG_EN),BM_SETCHECK,h->enabled?BST_CHECKED:BST_UNCHECKED,0);
         } else {
-            SetWindowTextW(g_hHkDlgHK, SC_Text(L"Click to bind", L"点击绑定")); g_hkCapMods=0; g_hkCapVk=0; g_hkCapLabel[0]=0;
+            g_hkCapMods=0; g_hkCapVk=0; g_hkCapLabel[0]=0;
             SendMessageW(GetDlgItem(hWnd,CID_HK_DLG_EN),BM_SETCHECK,BST_CHECKED,0);
         }
+        g_hkKeyTaken=0; HkDlg_SetCapturing(0);
+        SetPropW(g_hHkDlgHK,L"SC_SkinKey",(HANDLE)1);
+        SkinUi_AttachDialog(hWnd);
         return 0;
     }
     case WM_COMMAND:
+        if ((HWND)lp == g_hHkDlgCmdEdit && UI_CommandChoiceNotify(g_hHkDlgCmdEdit, HIWORD(wp))) return 0;
+        if (LOWORD(wp) == CID_HK_DLG_HK && HIWORD(wp) == BN_CLICKED && (HWND)lp == g_hHkDlgHK) {
+            /* A click starts waiting for the shortcut; the next key press ends it. */
+            SetFocus(g_hHkDlgHK); HkDlg_SetCapturing(1); return 0; }
         if (LOWORD(wp) == 101) {
             HotkeyDef candidate={0};int idx=g_hkEditIdx;
             candidate.mods=g_hkCapMods;candidate.vk=g_hkCapVk;
@@ -1158,15 +1357,16 @@ static void Tab_Refresh(HWND hParent)
         CID_INNER_COLOR,CID_INNER_WIDTH,
         CID_APPEAR_COLOR,CID_APPEAR_WIDTH,CID_MIN_SIZE_UNIT,3046,3047,
         CID_GROUP_STARTUP,CID_GROUP_RECOGNITION,CID_GROUP_GESTURE_APPEAR,
+        CID_UI_STYLE_SKY,CID_UI_STYLE_POP,3037,
         3026,3028,3029,3030,3031,3032,0};
       for (int i = 0; genCids[i]; i++)
           ShowWindow(GetDlgItem(hParent, genCids[i]), s); }
     /* Dashboard settings */
     s = (g_activeTab == TAB_DASHBOARD) ? SW_SHOW : SW_HIDE;
     { static const int dashCids[] = {CID_DASH_OPACITY,CID_DASH_OPACITY_VALUE,
-        CID_DASH_THEME,3037,3035,CID_DASH_QUICK,CID_DASH_QUICK_DESKTOP,
+        3035,CID_DASH_QUICK,CID_DASH_QUICK_DESKTOP,
         CID_DASH_QUICK_EXPLORER,CID_DASH_QUICK_HINT,CID_DASH_QUICK_SCOPE,
-        CID_GROUP_DASH_APPEAR,CID_GROUP_DASH_QUICK,CID_DASH_COMPACT,0};
+        CID_GROUP_DASH_APPEAR,CID_GROUP_DASH_QUICK,0};
       for (int i = 0; dashCids[i]; i++)
           ShowWindow(GetDlgItem(hParent, dashCids[i]), s); }
     ShowWindow(GetDlgItem(hParent,CID_LIST_SEARCH),g_activeTab>=TAB_COMMANDS?SW_SHOW:SW_HIDE);
@@ -1210,16 +1410,16 @@ static LRESULT CALLBACK TglHKProc(HWND hWnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PT
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN){
         if(!g_tglCap)return DefSubclassProc(hWnd,msg,wp,lp);
         BYTE vk=(BYTE)wp;
-        if(vk==VK_ESCAPE){g_tglCap=0;UI_SetUtf8(hWnd,g_cfg.toggleLabel);return 0;}
+        if(vk==VK_ESCAPE){g_tglCap=0;UI_KeyButtonWaiting(hWnd,0,g_cfg.toggleLabel);return 0;}
         if(UI_ModifierKey(vk))return 0;
         BYTE mods=UI_CurrentMods();
         for(int i=0;i<g_cfg.hotkeyCount;i++)if(g_cfg.hotkeys[i].enabled && g_cfg.hotkeys[i].vk==vk && g_cfg.hotkeys[i].mods==mods){
             SetWindowTextW(g_hStatus,SC_Text(L"Shortcut already in use; choose another key",L"快捷键已被占用，请选择其他按键"));return 0;
         }
-        g_cfg.toggleVk=vk;g_cfg.toggleMods=mods;UI_KeyLabel(mods,vk,lp,g_cfg.toggleLabel,sizeof(g_cfg.toggleLabel));UI_SetUtf8(hWnd,g_cfg.toggleLabel);g_tglCap=0;UI_Dirty();return 0;
+        g_cfg.toggleVk=vk;g_cfg.toggleMods=mods;UI_KeyLabel(mods,vk,lp,g_cfg.toggleLabel,sizeof(g_cfg.toggleLabel));g_tglCap=0;UI_KeyButtonWaiting(hWnd,0,g_cfg.toggleLabel);UI_Dirty();return 0;
     }
-    if(msg==WM_RBUTTONUP){g_cfg.toggleVk=g_cfg.toggleMods=0;g_cfg.toggleLabel[0]=0;g_tglCap=0;SetWindowTextW(hWnd,SC_Text(L"Click to bind",L"点击绑定"));UI_Dirty();return 0;}
-    if(msg==WM_KILLFOCUS && g_tglCap){g_tglCap=0;UI_SetUtf8(hWnd,g_cfg.toggleLabel);}
+    if(msg==WM_RBUTTONUP){g_cfg.toggleVk=g_cfg.toggleMods=0;g_cfg.toggleLabel[0]=0;g_tglCap=0;UI_KeyButtonWaiting(hWnd,0,g_cfg.toggleLabel);UI_Dirty();return 0;}
+    if(msg==WM_KILLFOCUS && g_tglCap){g_tglCap=0;UI_KeyButtonWaiting(hWnd,0,g_cfg.toggleLabel);}
     if(msg==WM_GETDLGCODE)return g_tglCap?DLGC_WANTALLKEYS:DLGC_BUTTON;
     return DefSubclassProc(hWnd,msg,wp,lp);
 }
@@ -1230,109 +1430,11 @@ int UI_IsCapturingInput(void)
     return 0;
 }
 
-/* ══════════ 设置窗口过程 ══════════════════════ */
 /* ══════════ Help 弹窗（可滚动） ══════════════════ */
 static HWND g_hHelpDlg = NULL;
 
 #include "ui_help.h"
 #include "ui_scan.h"
-
-static BOOL CALLBACK SettingsDialog_TranslateChild(HWND child, LPARAM lp)
-{
-    (void)lp;
-    wchar_t className[32], text[80];
-    GetClassNameW(child, className, 32);
-    if (lstrcmpiW(className, L"STATIC") != 0 &&
-        lstrcmpiW(className, L"BUTTON") != 0) return TRUE;
-    GetWindowTextW(child, text, 80);
-    static const wchar_t *labels[][2] = {
-        {L"Name:", L"名称："}, {L"Way:", L"方式："},
-        {L"Group:", L"分组："}, {L"Path:", L"路径："},
-        {L"Browse", L"浏览"}, {L"OK", L"确定"}, {L"Cancel", L"取消"},
-        {L"Record", L"录制"}, {L"Clear", L"清空"},
-        {L"Chain:", L"方向："}, {L"Mod:", L"修饰"},
-        {L"Zone:", L"区域"}, {L"Cmd:", L"命令"},
-        {L"Enabled", L"启用"}, {L"Click to bind", L"点击绑定"},
-        {L"Hotkey:", L"热键："}, {L"Desc:", L"说明："},
-        {L"Toggle All", L"全选/取消"}, {L"Detail", L"详情"}
-    };
-    for (int i = 0; i < (int)(sizeof(labels)/sizeof(labels[0])); i++) {
-        if (lstrcmpW(text, labels[i][0]) == 0 || lstrcmpW(text, labels[i][1]) == 0) {
-            SetWindowTextW(child, SC_Text(labels[i][0], labels[i][1]));
-            break;
-        }
-    }
-    return TRUE;
-}
-
-static void SettingsDialog_SetComboText(HWND combo, const wchar_t **items, int count)
-{
-    if (!combo) return;
-    int selected = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    LPARAM data[16];
-    if (count > 16 || (int)SendMessageW(combo, CB_GETCOUNT, 0, 0) != count) return;
-    for (int i = 0; i < count; i++)
-        data[i] = SendMessageW(combo, CB_GETITEMDATA, i, 0);
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    for (int i = 0; i < count; i++) {
-        int index = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)items[i]);
-        SendMessageW(combo, CB_SETITEMDATA, index, data[i]);
-    }
-    SendMessageW(combo, CB_SETCURSEL, (WPARAM)selected, 0);
-}
-
-static void SettingsDialogs_ApplyLanguage(void)
-{
-    HWND dialogs[] = {g_hCmdDlg, g_hRecDlg, g_hHkDlg, g_hScanDlg, g_hHelpDlg};
-    for (int i = 0; i < (int)(sizeof(dialogs)/sizeof(dialogs[0])); i++)
-        if (dialogs[i]) EnumChildWindows(dialogs[i], SettingsDialog_TranslateChild, 0);
-    if (g_hCmdDlg) {
-        SetWindowTextW(g_hCmdDlg, g_cmdEditIdx < 0 ?
-            SC_Text(L"New Command", L"新建命令") : SC_Text(L"Edit Command", L"编辑命令"));
-        const wchar_t *types[] = {SC_Text(L"Run", L"运行"), SC_Text(L"Keys", L"按键"),SC_Text(L"Script",L"脚本")};
-        SettingsDialog_SetComboText(g_hCmdDlgType, types, 3);
-    }
-    if (g_hRecDlg) {
-        SetWindowTextW(g_hRecDlg, g_recEditIdx < 0 ?
-            SC_Text(L"Record Gesture", L"录制手势") : SC_Text(L"Edit Gesture", L"编辑手势"));
-        const wchar_t *zones[ZONE_COUNT];
-        for (int i = 0; i < ZONE_COUNT; i++) zones[i] = ZoneName(i);
-        SettingsDialog_SetComboText(g_hRecZone, zones, ZONE_COUNT);
-        const wchar_t *mods[] = {SC_Text(L"None", L"无"), L"Ctrl", L"Shift", L"Alt", L"Win",
-            L"Ctrl+Shift", L"Ctrl+Alt", L"Alt+Shift", L"X1", L"X2"};
-        SettingsDialog_SetComboText(g_hRecMod, mods, 10);
-        wchar_t status[80]; GetWindowTextW(g_hRecSampLabel, status, 80);
-        if (lstrcmpW(status, L"Right-drag on canvas...") == 0 ||
-            lstrcmpW(status, L"右键拖动绘制") == 0) {
-            SetWindowTextW(g_hRecSampLabel, SC_Text(L"Right-drag on canvas...", L"右键拖动绘制"));
-        } else {
-            swprintf(status, 80, SC_Text(L"Sample: %d/3", L"采样：%d/3"), g_recTotalSamples);
-            SetWindowTextW(g_hRecSampLabel, status);
-        }
-    }
-    if (g_hHkDlg)
-        SetWindowTextW(g_hHkDlg, g_hkEditIdx < 0 ?
-            SC_Text(L"New Hotkey", L"新建热键") : SC_Text(L"Edit Hotkey", L"编辑热键"));
-    if (g_hScanDlg) {
-        SetWindowTextW(g_hScanDlg, SC_Text(L"Scan Installed Apps", L"扫描已安装应用"));
-        const wchar_t *sources[] = {SC_Text(L"All", L"全部"), SC_Text(L"Desktop", L"桌面"),
-            L"Program Files", L"Program Files (x86)", SC_Text(L"Other", L"其他")};
-        SettingsDialog_SetComboText(g_hScanCbo, sources, 5);
-        const wchar_t *columns[] = {SC_Text(L"Name", L"名称"), SC_Text(L"Path", L"路径")};
-        for (int i = 0; i < 2; i++) {
-            LVCOLUMNW column = {0}; column.mask = LVCF_TEXT;
-            column.pszText = (LPWSTR)columns[i];
-            SendMessageW(g_hScanList, LVM_SETCOLUMNW, i, (LPARAM)&column);
-        }
-        wchar_t status[32];
-        swprintf(status, 32, SC_Text(L"Found %d apps", L"找到 %d 个应用"), g_scanCount);
-        SetWindowTextW(GetDlgItem(g_hScanDlg, 5010), status);
-    }
-    if (g_hHelpDlg) {
-        SetWindowTextW(g_hHelpDlg, SC_Text(L"ShortCutter - Help", L"ShortCutter - 帮助"));
-        Help_Fill();
-    }
-}
 
 /* ══════════ 设置窗口过程 ══════════════════════ */
 static HWND Settings_Control(HWND parent, const wchar_t *className, const wchar_t *text,
@@ -1345,97 +1447,114 @@ static HWND Settings_Control(HWND parent, const wchar_t *className, const wchar_
     return control;
 }
 
+/* The two style buttons act as one switch: exactly one stays pressed. */
+static void Settings_ShowStyle(HWND parent, int style)
+{
+    int pop = style == UI_STYLE_POP;
+    SendDlgItemMessageW(parent, CID_UI_STYLE_SKY, BM_SETCHECK, pop ? BST_UNCHECKED : BST_CHECKED, 0);
+    SendDlgItemMessageW(parent, CID_UI_STYLE_POP, BM_SETCHECK, pop ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+/* Edits sit inside a rounded field the window paints around them; x, y,
+   width and height describe that field. */
+static HWND Settings_Field(HWND parent, int cid, DWORD style, int x, int y, int width, int height)
+{
+    return Settings_Control(parent,L"EDIT",L"",style,0,cid,x+SKIN_FIELD_PAD_X,y+SKIN_FIELD_PAD_Y,
+        width-2*SKIN_FIELD_PAD_X,height-2*SKIN_FIELD_PAD_Y);
+}
+
+/* Drop-down lists draw their own rows; height is the open list's height. */
+static HWND Settings_Combo(HWND parent, int cid, int x, int y, int width, int height)
+{
+    return Settings_Control(parent,L"COMBOBOX",L"",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|
+        CBS_HASSTRINGS|WS_VSCROLL|WS_TABSTOP,0,cid,x,y,width,height);
+}
+
+/* Cards are group boxes; each reserves SKIN_CARD_MARGIN on its right and
+   bottom for the Pop shadow, so a card's group box is 4 px larger. */
 static void Settings_CreatePages(HWND parent)
 {
-    /* General: two compact sections above the appearance controls. */
+    /* General: preferences and recognition side by side, then the trail. */
     Settings_Control(parent,L"BUTTON",L"Preferences",BS_GROUPBOX,0,
-        CID_GROUP_STARTUP,18,40,190,136);
-    Settings_Control(parent,L"STATIC",L"Language:",SS_LEFT,0,
-        CID_LANGUAGE_LABEL,30,67,76,18);
-    HWND language = Settings_Control(parent,L"COMBOBOX",L"",
-        CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,0,CID_LANGUAGE,112,64,84,110);
+        CID_GROUP_STARTUP,16,58,260,190);
+    Settings_Control(parent,L"STATIC",L"Language:",SS_LEFT|SS_CENTERIMAGE,0,
+        CID_LANGUAGE_LABEL,30,99,84,20);
+    HWND language = Settings_Combo(parent,CID_LANGUAGE,118,96,140,110);
     SendMessageW(language,CB_ADDSTRING,0,(LPARAM)L"中文");
     SendMessageW(language,CB_SETITEMDATA,0,UI_LANG_CHINESE);
     SendMessageW(language,CB_ADDSTRING,0,(LPARAM)L"English");
     SendMessageW(language,CB_SETITEMDATA,1,UI_LANG_ENGLISH);
     SendMessageW(language,CB_SETCURSEL,g_cfg.uiLanguage == UI_LANG_CHINESE ? 0 : 1,0);
+    /* Interface style: a two-part switch, Sky | Pop. */
+    Settings_Control(parent,L"STATIC",L"Style:",SS_LEFT|SS_CENTERIMAGE,0,3037,30,132,84,20);
+    HWND sky = Settings_Control(parent,L"BUTTON",L"Sky",BS_RADIOBUTTON|BS_PUSHLIKE|WS_TABSTOP,0,
+        CID_UI_STYLE_SKY,118,128,70,28);
+    HWND pop = Settings_Control(parent,L"BUTTON",L"Pop",BS_RADIOBUTTON|BS_PUSHLIKE|WS_TABSTOP,0,
+        CID_UI_STYLE_POP,188,128,70,28);
+    SetPropW(sky,L"SC_SkinSegment",(HANDLE)1);
+    SetPropW(pop,L"SC_SkinSegment",(HANDLE)2);
+    Settings_ShowStyle(parent,g_cfg.uiStyle);
     Settings_Control(parent,L"BUTTON",L"Start with Windows",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        CID_AUTOSTART,30,92,166,22);
+        CID_AUTOSTART,30,162,228,26);
     Settings_Control(parent,L"STATIC",L"Enable / pause hotkey:",SS_LEFT,0,
-        3013,30,118,166,18);
+        3013,30,192,228,18);
     g_hToggleHK = Settings_Control(parent,L"BUTTON",L"",BS_PUSHBUTTON|WS_TABSTOP,0,
-        CID_TOGGLE_HK,30,141,166,24);
+        CID_TOGGLE_HK,30,212,228,26);
+    SetPropW(g_hToggleHK,L"SC_SkinKey",(HANDLE)1);
 
     Settings_Control(parent,L"BUTTON",L"Gesture recognition",BS_GROUPBOX,0,
-        CID_GROUP_RECOGNITION,220,40,242,136);
-    Settings_Control(parent,L"STATIC",L"Mouse button:",SS_LEFT,0,3012,232,67,100,18);
-    g_hMouseBtn = Settings_Control(parent,L"COMBOBOX",NULL,
-        CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,0,CID_MOUSE_BTN,334,64,116,120);
-    Settings_Control(parent,L"STATIC",L"Minimum size:",SS_LEFT,0,3010,232,97,112,18);
-    Settings_Control(parent,L"EDIT",L"",ES_NUMBER|WS_TABSTOP,WS_EX_CLIENTEDGE,
-        3002,348,94,50,22);
-    Settings_Control(parent,L"STATIC",L"px",SS_LEFT,0,CID_MIN_SIZE_UNIT,404,97,28,18);
-    Settings_Control(parent,L"STATIC",L"Match threshold:",SS_LEFT,0,3011,232,127,112,18);
-    Settings_Control(parent,L"EDIT",L"",ES_NUMBER|WS_TABSTOP,WS_EX_CLIENTEDGE,
-        3003,348,124,50,22);
-    Settings_Control(parent,L"STATIC",L"%",SS_LEFT,0,3029,404,127,28,18);
-    Settings_Control(parent,L"STATIC",L"50–95%; higher is stricter",SS_LEFT,0,3015,232,152,218,18);
+        CID_GROUP_RECOGNITION,284,58,260,190);
+    Settings_Control(parent,L"STATIC",L"Mouse button:",SS_LEFT|SS_CENTERIMAGE,0,3012,298,99,104,20);
+    g_hMouseBtn = Settings_Combo(parent,CID_MOUSE_BTN,404,96,122,120);
+    Settings_Control(parent,L"STATIC",L"Minimum size:",SS_LEFT|SS_CENTERIMAGE,0,3010,298,133,104,20);
+    Settings_Field(parent,3002,ES_NUMBER|WS_TABSTOP,404,130,64,26);
+    Settings_Control(parent,L"STATIC",L"px",SS_LEFT|SS_CENTERIMAGE,0,CID_MIN_SIZE_UNIT,474,133,30,20);
+    Settings_Control(parent,L"STATIC",L"Match threshold:",SS_LEFT|SS_CENTERIMAGE,0,3011,298,167,104,20);
+    Settings_Field(parent,3003,ES_NUMBER|WS_TABSTOP,404,164,64,26);
+    Settings_Control(parent,L"STATIC",L"%",SS_LEFT|SS_CENTERIMAGE,0,3029,474,167,30,20);
+    Settings_Control(parent,L"STATIC",L"50–95%; higher is stricter",SS_LEFT,0,3015,298,202,228,20);
 
     Settings_Control(parent,L"BUTTON",L"Gesture appearance",BS_GROUPBOX,0,
-        CID_GROUP_GESTURE_APPEAR,18,188,444,130);
+        CID_GROUP_GESTURE_APPEAR,16,258,528,168);
     Settings_Control(parent,L"BUTTON",L"Show mouse trail",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        3004,30,206,186,22);
-    Settings_Control(parent,L"STATIC",L"Color",SS_LEFT,0,CID_APPEAR_COLOR,244,210,122,18);
-    Settings_Control(parent,L"STATIC",L"Width",SS_LEFT,0,CID_APPEAR_WIDTH,378,210,70,18);
-    Settings_Control(parent,L"STATIC",L"Outer glow",SS_LEFT,0,3026,48,237,176,18);
-    Settings_Control(parent,L"STATIC",L"Core line",SS_LEFT,0,3028,48,263,176,18);
+        3004,30,298,210,26);
+    Settings_Control(parent,L"STATIC",L"Color",SS_LEFT,0,CID_APPEAR_COLOR,250,302,128,18);
+    Settings_Control(parent,L"STATIC",L"Width",SS_LEFT,0,CID_APPEAR_WIDTH,392,302,80,18);
+    Settings_Control(parent,L"STATIC",L"Outer glow",SS_LEFT|SS_CENTERIMAGE,0,3026,54,334,180,20);
+    Settings_Control(parent,L"STATIC",L"Core line",SS_LEFT|SS_CENTERIMAGE,0,3028,54,364,180,20);
     Settings_Control(parent,L"BUTTON",L"Show zone boundaries",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        3005,30,286,186,22);
+        3005,30,391,210,26);
     const int colors[] = {CID_GLOW_COLOR,CID_INNER_COLOR,CID_ZONE_COLOR};
     const int widths[] = {CID_GLOW_WIDTH,CID_INNER_WIDTH,CID_ZONE_WIDTH};
     const int units[] = {3030,3031,3032};
     for (int i = 0; i < 3; i++) {
-        int y = 234 + i * 26;
+        int y = 330 + i * 30;
         Settings_Control(parent,L"BUTTON",L"",BS_OWNERDRAW|WS_TABSTOP,0,
-            colors[i],244,y,122,22);
-        Settings_Control(parent,L"EDIT",L"",ES_NUMBER|WS_TABSTOP,WS_EX_CLIENTEDGE,
-            widths[i],378,y,42,22);
-        Settings_Control(parent,L"STATIC",L"px",SS_LEFT,0,units[i],426,y+3,22,18);
+            colors[i],250,y,128,28);
+        Settings_Field(parent,widths[i],ES_NUMBER|WS_TABSTOP,392,y+1,56,26);
+        Settings_Control(parent,L"STATIC",L"px",SS_LEFT|SS_CENTERIMAGE,0,units[i],454,y+4,26,20);
     }
 
     /* Dashboard: appearance and quick-input scope have their own page. */
     Settings_Control(parent,L"BUTTON",L"Appearance",BS_GROUPBOX,0,
-        CID_GROUP_DASH_APPEAR,18,40,444,132);
-    Settings_Control(parent,L"STATIC",L"Theme:",SS_LEFT,0,3037,30,67,106,18);
-    g_hDashTheme = Settings_Control(parent,L"COMBOBOX",L"",
-        CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,0,CID_DASH_THEME,148,64,160,110);
-    const wchar_t *names[] = {L"Black",L"White",L"Gray"};
-    const int themes[] = {DASH_THEME_BLACK,DASH_THEME_WHITE,DASH_THEME_GRAY};
-    for (int i = 0; i < 3; i++) {
-        LRESULT row = SendMessageW(g_hDashTheme,CB_ADDSTRING,0,(LPARAM)names[i]);
-        SendMessageW(g_hDashTheme,CB_SETITEMDATA,row,themes[i]);
-        if (themes[i] == g_cfg.dashboardTheme) SendMessageW(g_hDashTheme,CB_SETCURSEL,row,0);
-    }
-    Settings_Control(parent,L"STATIC",L"Opacity:",SS_LEFT,0,3035,30,103,106,18);
+        CID_GROUP_DASH_APPEAR,16,58,528,78);
+    Settings_Control(parent,L"STATIC",L"Opacity:",SS_LEFT|SS_CENTERIMAGE,0,3035,30,99,100,20);
     g_hDashOpacity = Settings_Control(parent,TRACKBAR_CLASSW,L"",
-        WS_TABSTOP|TBS_HORZ,0,CID_DASH_OPACITY,148,96,224,30);
-    g_hDashOpacityValue = Settings_Control(parent,L"STATIC",L"100%",SS_RIGHT,0,
-        CID_DASH_OPACITY_VALUE,386,103,62,18);
-
-    Settings_Control(parent,L"BUTTON",L"Compact icon layout",BS_AUTOCHECKBOX|WS_TABSTOP,0,CID_DASH_COMPACT,30,136,420,22);
-    SendDlgItemMessageW(parent,CID_DASH_COMPACT,BM_SETCHECK,g_cfg.dashboardCompact?BST_CHECKED:BST_UNCHECKED,0);
+        WS_TABSTOP|TBS_HORZ|TBS_NOTICKS,0,CID_DASH_OPACITY,134,92,300,34);
+    g_hDashOpacityValue = Settings_Control(parent,L"STATIC",L"100%",SS_RIGHT|SS_CENTERIMAGE,0,
+        CID_DASH_OPACITY_VALUE,440,99,86,20);
     Settings_Control(parent,L"BUTTON",L"Quick input",BS_GROUPBOX,0,
-        CID_GROUP_DASH_QUICK,18,184,444,134);
+        CID_GROUP_DASH_QUICK,16,146,528,154);
     Settings_Control(parent,L"BUTTON",L"Type letters to open Dashboard",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        CID_DASH_QUICK,30,208,420,22);
-    Settings_Control(parent,L"STATIC",L"Activate in:",SS_LEFT,0,
-        CID_DASH_QUICK_SCOPE,50,246,100,18);
+        CID_DASH_QUICK,30,186,480,26);
+    Settings_Control(parent,L"STATIC",L"Activate in:",SS_LEFT|SS_CENTERIMAGE,0,
+        CID_DASH_QUICK_SCOPE,54,225,96,20);
     Settings_Control(parent,L"BUTTON",L"Desktop",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        CID_DASH_QUICK_DESKTOP,158,242,102,22);
+        CID_DASH_QUICK_DESKTOP,154,222,130,26);
     Settings_Control(parent,L"BUTTON",L"File Explorer",BS_AUTOCHECKBOX|WS_TABSTOP,0,
-        CID_DASH_QUICK_EXPLORER,280,242,156,22);
+        CID_DASH_QUICK_EXPLORER,296,222,190,26);
     Settings_Control(parent,L"STATIC",L"Letters only; text fields keep normal input.",SS_LEFT,0,
-        CID_DASH_QUICK_HINT,50,286,398,18);
+        CID_DASH_QUICK_HINT,54,260,470,20);
     const int quickIds[] = {CID_DASH_QUICK,CID_DASH_QUICK_DESKTOP,CID_DASH_QUICK_EXPLORER};
     const int quickValues[] = {g_cfg.dashboardQuickInput,g_cfg.dashboardQuickDesktop,g_cfg.dashboardQuickExplorer};
     for (int i = 0; i < 3; i++)
@@ -1458,6 +1577,9 @@ static void Settings_UpdateEnabled(HWND parent)
         for (int i = 0; i < counts[group]; i++)
             EnableWindow(GetDlgItem(parent,ids[group][i]),enabled);
     }
+    /* Disabled fields change their outline, which the window paints. */
+    if (IsWindowVisible(parent))
+        RedrawWindow(parent,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 }
 
 static void Settings_UpdateColorLabels(HWND parent)
@@ -1469,12 +1591,6 @@ static void Settings_UpdateColorLabels(HWND parent)
         swprintf(text,16,L"#%02X%02X%02X",GetRValue(colors[i]),GetGValue(colors[i]),GetBValue(colors[i]));
         SetWindowTextW(GetDlgItem(parent,ids[i]),text);
     }
-}
-
-static BOOL CALLBACK Settings_SetControlFont(HWND control, LPARAM font)
-{
-    SendMessageW(control,WM_SETFONT,(WPARAM)font,TRUE);
-    return TRUE;
 }
 
 static void Settings_TranslateChoices(HWND parent, int cid, const wchar_t *const *names, int count)
@@ -1520,7 +1636,8 @@ static void Settings_ApplyLanguage(HWND parent)
         {3026,L"Outer glow",L"外层光晕"},
         {3028,L"Core line",L"核心线条"},
         {CID_GROUP_DASH_APPEAR,L"Appearance",L"外观"},
-        {3037,L"Theme:",L"主题："},
+        {3037,L"Style:",L"界面风格："},
+        {CID_UI_STYLE_SKY,L"Sky",L"晴空"}, {CID_UI_STYLE_POP,L"Pop",L"波普"},
         {3035,L"Opacity:",L"不透明度："},
         {CID_GROUP_DASH_QUICK,L"Quick input",L"快捷输入"},
         {CID_DASH_QUICK,L"Type letters to open Dashboard",L"输入字母打开仪表盘"},
@@ -1535,12 +1652,15 @@ static void Settings_ApplyLanguage(HWND parent)
         {CID_GES_DEL,L"Delete",L"删除"},
         {CID_HK_NEW,L"New...",L"新建..."}, {CID_HK_EDIT,L"Edit...",L"编辑..."},
         {CID_HK_DEL,L"Delete",L"删除"},
-        {CID_DASH_COMPACT,L"Compact icon layout",L"紧凑图标布局"},
         {CID_CANCEL,L"Cancel",L"取消"}, {5001,L"Help",L"帮助"}, {CID_BTN_SAVE,L"Save && Apply",L"保存并应用"}
     };
     SetWindowTextW(parent,SC_Text(L"ShortCutter - Settings",L"ShortCutter - 设置"));
     for (int i = 0; i < (int)(sizeof(captions)/sizeof(captions[0])); i++)
         SetWindowTextW(GetDlgItem(parent,captions[i].cid),SC_Text(captions[i].english,captions[i].chinese));
+    SendDlgItemMessageW(parent,CID_LIST_SEARCH,EM_SETCUEBANNER,TRUE,
+        (LPARAM)SC_Text(L"Search name, command or target",L"搜索名称、命令或目标"));
+    SkinUi_SetHint(GetDlgItem(parent,CID_LIST_DETAIL),
+        SC_Text(L"Select a row above to see its full details",L"选中上面一行，这里显示它的完整内容"));
     const wchar_t *tabs[] = {SC_Text(L"General",L"常规"),SC_Text(L"Dashboard",L"仪表盘"),
         SC_Text(L"Commands",L"命令"),SC_Text(L"Gestures",L"手势"),SC_Text(L"Hotkeys",L"热键")};
     TCITEMW item = {0}; item.mask = TCIF_TEXT;
@@ -1549,13 +1669,11 @@ static void Settings_ApplyLanguage(HWND parent)
         SendMessageW(g_hTab,TCM_SETITEMW,i,(LPARAM)&item);
     }
     const wchar_t *mouse[] = {SC_Text(L"Right Button",L"右键"),SC_Text(L"Middle Button",L"中键")};
-    const wchar_t *themes[] = {SC_Text(L"Black",L"黑色"),SC_Text(L"White",L"白色"),SC_Text(L"Gray",L"灰色")};
     const wchar_t *types[] = {SC_Text(L"All",L"全部"),SC_Text(L"Custom",L"自定义"),
         SC_Text(L"Built-in",L"内置"),SC_Text(L"Scripts",L"脚本")};
     const wchar_t *zones[ZONE_COUNT+1];zones[0]=SC_Text(L"All",L"全部");
     for(int i=0;i<ZONE_COUNT;i++)zones[i+1]=ZoneName(i);
     Settings_TranslateChoices(parent,CID_MOUSE_BTN,mouse,2);
-    Settings_TranslateChoices(parent,CID_DASH_THEME,themes,3);
     Settings_TranslateChoices(parent,5002,types,4);
     Settings_TranslateChoices(parent,5007,zones,ZONE_COUNT+1);
     const wchar_t *commands[] = {SC_Text(L"Name",L"名称"),SC_Text(L"Type",L"类型"),
@@ -1591,26 +1709,49 @@ static void Settings_ApplyLanguage(HWND parent)
         SetWindowTextW(g_hToggleHK,SC_Text(L"Click to bind",L"点击绑定"));
     SetWindowTextW(g_hStatus,g_tglCap ? SC_Text(L"⌨ Press key for toggle...",L"⌨ 请按启用 / 暂停快捷键...") :
         (g_settingsDirty?SC_Text(L"Changes not yet applied",L"更改尚未应用"):SC_GetInputStatusText()));
-    SettingsDialogs_ApplyLanguage();
 }
 
 #include "ui_apply.h"
+/* Positions a control inside the rounded field or panel the window paints
+   around it; x, y, width and height (in pixels) describe that field. */
+static void Settings_PlaceInField(HWND control, int x, int y, int width, int height)
+{
+    int padX = SCALE(SkinUi_IsList(control) ? SKIN_LIST_PAD : SKIN_FIELD_PAD_X);
+    int padY = SCALE(SkinUi_IsList(control) ? SKIN_LIST_PAD : SKIN_FIELD_PAD_Y);
+    MoveWindow(control, x + padX, y + padY, width - 2 * padX, height - 2 * padY, TRUE);
+}
+
+/* List pages: search on top, filters below it, the list, the full target of
+   the selected row, then the action buttons. The footer is on every page. */
 static void Settings_LayoutLists(HWND hWnd)
 {
     RECT client;GetClientRect(hWnd,&client);int width=client.right,height=client.bottom;
-    MoveWindow(g_hTab,SCALE(8),SCALE(8),width-SCALE(16),height-SCALE(50),TRUE);
+    MoveWindow(g_hTab,SCALE(16),SCALE(10),width-SCALE(32),SCALE(40),TRUE);
+    int left=SCALE(16),fieldWidth=width-SCALE(32),pageBottom=height-SCALE(56);
+    int buttonY=pageBottom-SCALE(28),detailY=buttonY-SCALE(32),listBottom=detailY-SCALE(6);
+    Settings_PlaceInField(GetDlgItem(hWnd,CID_LIST_SEARCH),left,SCALE(58),fieldWidth,SCALE(28));
+    MoveWindow(GetDlgItem(hWnd,5005),left,SCALE(99),SCALE(44),SCALE(20),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5002),SCALE(62),SCALE(96),SCALE(120),SCALE(160),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5009),SCALE(196),SCALE(99),SCALE(50),SCALE(20),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5008),SCALE(248),SCALE(96),SCALE(160),SCALE(200),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5006),left,SCALE(99),SCALE(44),SCALE(20),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5007),SCALE(62),SCALE(96),SCALE(140),SCALE(200),TRUE);
+    /* Hotkeys have no filter row, so their list starts higher. */
     const HWND lists[]={g_hCmdList,g_hGesList,g_hHkList};
-    int bottom=height-SCALE(76);
-    for(int i=0;i<3;i++)MoveWindow(lists[i],SCALE(18),SCALE(100),width-SCALE(36),bottom-SCALE(40)-SCALE(100),TRUE);
-    MoveWindow(GetDlgItem(hWnd,CID_LIST_SEARCH),SCALE(18),SCALE(72),width-SCALE(36),SCALE(22),TRUE);
-    MoveWindow(GetDlgItem(hWnd,CID_LIST_DETAIL),SCALE(18),bottom-SCALE(34),width-SCALE(36),SCALE(28),TRUE);
+    const int tops[]={SCALE(132),SCALE(132),SCALE(96)};
+    for(int i=0;i<3;i++)Settings_PlaceInField(lists[i],left,tops[i],fieldWidth,listBottom-tops[i]);
+    Settings_PlaceInField(GetDlgItem(hWnd,CID_LIST_DETAIL),left,detailY,fieldWidth,SCALE(26));
     const int buttons[]={CID_CMD_NEW,CID_CMD_EDIT,CID_CMD_DEL,CID_CMD_SCAN,CID_GES_NEW,CID_GES_EDIT,CID_GES_DEL,CID_HK_NEW,CID_HK_EDIT,CID_HK_DEL};
-    for(int i=0;i<10;i++){HWND button=GetDlgItem(hWnd,buttons[i]);RECT r;GetWindowRect(button,&r);MapWindowPoints(NULL,hWnd,(POINT*)&r,2);SetWindowPos(button,NULL,r.left,bottom,SCALE(buttons[i]==CID_CMD_SCAN?95:75),SCALE(26),SWP_NOZORDER|SWP_NOACTIVATE);}
-    int footer=height-SCALE(34);
-    MoveWindow(g_hStatus,SCALE(18),footer+SCALE(4),width-SCALE(268),SCALE(22),TRUE);
-    MoveWindow(GetDlgItem(hWnd,5001),width-SCALE(246),footer,SCALE(55),SCALE(26),TRUE);
-    MoveWindow(GetDlgItem(hWnd,CID_CANCEL),width-SCALE(184),footer,SCALE(60),SCALE(26),TRUE);
-    MoveWindow(GetDlgItem(hWnd,CID_BTN_SAVE),width-SCALE(117),footer,SCALE(100),SCALE(26),TRUE);
+    const int columns[]={16,106,196,286,16,106,196,16,106,196};
+    for(int i=0;i<10;i++)SetWindowPos(GetDlgItem(hWnd,buttons[i]),NULL,SCALE(columns[i]),buttonY,
+        SCALE(buttons[i]==CID_CMD_SCAN?110:84),SCALE(28),SWP_NOZORDER|SWP_NOACTIVATE);
+    int footer=height-SCALE(44);
+    MoveWindow(g_hStatus,left,footer+SCALE(4),width-SCALE(336),SCALE(22),TRUE);
+    MoveWindow(GetDlgItem(hWnd,5001),width-SCALE(304),footer,SCALE(72),SCALE(30),TRUE);
+    MoveWindow(GetDlgItem(hWnd,CID_CANCEL),width-SCALE(224),footer,SCALE(80),SCALE(30),TRUE);
+    MoveWindow(GetDlgItem(hWnd,CID_BTN_SAVE),width-SCALE(136),footer,SCALE(120),SCALE(30),TRUE);
+    /* Fields are painted by the window, so moving them repaints it too. */
+    InvalidateRect(hWnd,NULL,TRUE);
 }
 static void Settings_UpdateDetail(HWND list)
 {
@@ -1619,7 +1760,9 @@ static void Settings_UpdateDetail(HWND list)
         if(list==g_hCmdList){int i=CmdListRowToIdx(row);if(i>=0){Command *c=&g_cfg.commands[i];SC_WideFromUtf8(detail,sizeof(detail)/sizeof(detail[0]),c->type==CMD_KEYS?c->keySeq:c->runPath);}}
         else {int i=UI_ListData(list,row);if(i>=0){int id=list==g_hGesList?g_cfg.gestures[i].commandId:g_cfg.hotkeys[i].commandId;char name[SC_NAME_CAP];CmdIdToName(id,name,sizeof(name));SC_WideFromUtf8(detail,sizeof(detail)/sizeof(detail[0]),name);}}
     }
-    SetWindowTextW(GetDlgItem(g_hDlg,CID_LIST_DETAIL),detail);
+    HWND field=GetDlgItem(g_hDlg,CID_LIST_DETAIL);
+    wchar_t previous[SC_PATH_CAP+SC_KEYS_CAP+64];GetWindowTextW(field,previous,sizeof(previous)/sizeof(previous[0]));
+    if(wcscmp(previous,detail))SetWindowTextW(field,detail);
 }
 
 static void Settings_CaptureSize(HWND window)
@@ -1697,20 +1840,165 @@ static RECT Settings_RestoreFrame(DWORD style,DWORD exStyle,const RECT *work)
     return frame;
 }
 
+/* ══════════ 设置窗口外观 ══════════════════════ */
+static int g_settingsTabHot = -1;
+static HIMAGELIST g_settingsRowImages;
+
+/* Tabs: Sky tints the open page; Pop draws outlined tiles and lifts the
+   open one onto a hard shadow. List pages show how many items they hold. */
+static void Settings_PaintTabs(HWND tab, HDC dc)
+{
+    const UiSkin *s = UI_Skin();
+    RECT client;
+    GetClientRect(tab, &client);
+    Skin_ColorRect(dc, client, s->window);
+    HFONT font = (HFONT)SendMessageW(tab, WM_GETFONT, 0, 0), bold = SkinUi_BoldFont(font);
+    HFONT old = SelectObject(dc, font);
+    int selected = TabCtrl_GetCurSel(tab), count = TabCtrl_GetItemCount(tab);
+    int focus = GetFocus() == tab && SkinUi_ShowsFocus(tab);
+    const int totals[] = {-1, -1, g_cfg.commandCount, g_cfg.gestureCount, g_cfg.hotkeyCount};
+    const COLORREF badges[] = {0, 0, RGB(142,197,255), RGB(110,231,183), RGB(255,143,184)};
+    int diameter = SkinUi_FieldDiameter();
+    SetBkMode(dc, TRANSPARENT);
+    for (int i = 0; i < count; i++) {
+        RECT item;
+        if (!TabCtrl_GetItemRect(tab, i, &item)) continue;
+        RECT body = {item.left + SCALE(2), item.top + SCALE(2), item.right - SCALE(2),
+                     item.bottom - SCALE(s->pop ? 4 : 2)};
+        int open = i == selected, hot = i == g_settingsTabHot && !open;
+        if (s->pop) {
+            if (open) {
+                RECT under = body;
+                OffsetRect(&under, SCALE(3), SCALE(3));
+                Skin_RoundFill(dc, &under, diameter, s->shadow);
+            }
+            Skin_RoundFill(dc, &body, diameter, open ? s->accent : hot ? s->hover : s->card);
+            Skin_RoundStroke(dc, &body, diameter, SCALE(2), s->border);
+        } else if (open || hot) {
+            Skin_RoundFill(dc, &body, diameter, open ? s->tint : RGB(234,234,239));
+        }
+        wchar_t text[32] = L"";
+        TCITEMW info = {0};
+        info.mask = TCIF_TEXT;
+        info.pszText = text;
+        info.cchTextMax = 32;
+        SendMessageW(tab, TCM_GETITEMW, i, (LPARAM)&info);
+        wchar_t badge[16] = L"";
+        if (i < 5 && totals[i] >= 0) swprintf(badge, 16, L"%d", totals[i]);
+        SelectObject(dc, open || s->pop ? bold : font);
+        SIZE textSize = {0, 0}, badgeSize = {0, 0};
+        GetTextExtentPoint32W(dc, text, lstrlenW(text), &textSize);
+        if (badge[0]) {
+            SelectObject(dc, font);
+            GetTextExtentPoint32W(dc, badge, lstrlenW(badge), &badgeSize);
+        }
+        int badgeWidth = badge[0] ? badgeSize.cx + SCALE(10) : 0;
+        int total = textSize.cx + (badge[0] ? SCALE(4) + badgeWidth : 0);
+        if (total > body.right - body.left - SCALE(2)) {
+            badge[0] = 0;
+            total = textSize.cx;
+        }
+        int x = (body.left + body.right - total) / 2;
+        SelectObject(dc, open || s->pop ? bold : font);
+        SetTextColor(dc, open && !s->pop ? s->accent : s->text);
+        RECT textRect = {x, body.top, x + textSize.cx, body.bottom};
+        DrawTextW(dc, text, -1, &textRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+        if (badge[0]) {
+            int height = SCALE(18);
+            RECT pill = {x + textSize.cx + SCALE(4), (body.top + body.bottom - height) / 2, x + total, 0};
+            pill.bottom = pill.top + height;
+            if (s->pop) {
+                Skin_RoundFill(dc, &pill, height, badges[i]);
+                Skin_RoundStroke(dc, &pill, height, SCALE(2), s->border);
+            } else {
+                Skin_RoundFill(dc, &pill, height, open ? s->card : RGB(232,232,237));
+            }
+            SelectObject(dc, font);
+            SetTextColor(dc, s->pop ? s->text : s->secondary);
+            DrawTextW(dc, badge, -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        if (focus && open) SkinUi_FocusRing(dc, &body, s->pop ? s->text : s->accent);
+    }
+    SelectObject(dc, old);
+}
+
+static LRESULT CALLBACK Settings_TabProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR id, DWORD_PTR data)
+{
+    (void)data;
+    switch (msg) {
+    case WM_PAINT:
+        SkinUi_PaintBuffered(hWnd, Settings_PaintTabs);
+        return 0;
+    case WM_PRINTCLIENT:
+        Settings_PaintTabs(hWnd, (HDC)wp);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE: {
+        TCHITTESTINFO hit = {{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, 0};
+        int index = TabCtrl_HitTest(hWnd, &hit);
+        if (index != g_settingsTabHot) {
+            g_settingsTabHot = index;
+            InvalidateRect(hWnd, NULL, FALSE);
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, hWnd, 0};
+            TrackMouseEvent(&track);
+        }
+        break;
+    }
+    case WM_MOUSELEAVE:
+        g_settingsTabHot = -1;
+        InvalidateRect(hWnd, NULL, FALSE);
+        break;
+    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_UPDATEUISTATE: case TCM_SETCURSEL: {
+        LRESULT result = DefSubclassProc(hWnd, msg, wp, lp);
+        InvalidateRect(hWnd, NULL, FALSE);
+        return result;
+    }
+    case WM_NCDESTROY:
+        g_settingsTabHot = -1;
+        RemoveWindowSubclass(hWnd, Settings_TabProc, id);
+        break;
+    }
+    return DefSubclassProc(hWnd, msg, wp, lp);
+}
+
+/* Sizes that follow the screen scale: closed drop-downs match the 26 px
+   fields, tabs fit one row, and list rows get room to breathe. */
+static void Settings_ApplyMetrics(HWND hWnd)
+{
+    const int combos[] = {CID_LANGUAGE, CID_MOUSE_BTN, 5002, 5008, 5007};
+    for (int i = 0; i < (int)(sizeof(combos) / sizeof(combos[0])); i++)
+        SkinUi_SetComboHeight(GetDlgItem(hWnd, combos[i]));
+    SendMessageW(g_hTab, TCM_SETITEMSIZE, 0, MAKELPARAM(SCALE(105), SCALE(34)));
+    HIMAGELIST rows = ImageList_Create(1, SCALE(28), ILC_COLOR32, 1, 0);
+    if (rows) {
+        ListView_SetImageList(g_hCmdList, rows, LVSIL_SMALL);
+        ListView_SetImageList(g_hHkList, rows, LVSIL_SMALL);
+        if (g_settingsRowImages) ImageList_Destroy(g_settingsRowImages);
+        g_settingsRowImages = rows;
+    }
+}
+
+/* Choosing Sky or Pop restyles Settings at once (the draft only). */
+static void Settings_Reskin(HWND hWnd)
+{
+    UI_GestureThumbnails();
+    SkinUi_Refresh(hWnd);
+}
+
 static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_CREATE: {
         g_hDlg=hWnd;g_hFont=UI_CreateFont();
-        g_hWhiteBr = CreateSolidBrush(RGB(255,255,255));
         /* Tab 控件 */
         g_hTab = CreateWindowExW(0, WC_TABCONTROLW, L"",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|TCS_FIXEDWIDTH,
-            SCALE(8),SCALE(8), SCALE(SETS_W-16), SCALE(322),
+            SCALE(16),SCALE(10), SCALE(SETS_W-32), SCALE(40),
             hWnd, (HMENU)CID_TAB, g_hInst, NULL);
-        SendMessageW(g_hTab, WM_SETFONT, (WPARAM)g_hFont, TRUE);
-        SendMessageW(g_hTab, TCM_SETITEMSIZE, 0, MAKELPARAM(SCALE(90),SCALE(24)));
         SetWindowTheme(g_hTab, L"", L"");
+        SetWindowSubclass(g_hTab, Settings_TabProc, 1, 0);
         { TCITEMW tci={0}; tci.mask=TCIF_TEXT;
           tci.pszText=L"General"; SendMessageW(g_hTab,TCM_INSERTITEMW,TAB_GENERAL,(LPARAM)&tci);
           tci.pszText=L"Dashboard"; SendMessageW(g_hTab,TCM_INSERTITEMW,TAB_DASHBOARD,(LPARAM)&tci);
@@ -1725,30 +2013,27 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         /* Commands Tab */
         { int y = tabY + SCALE(6);
           /* 筛选下拉 */
-          { CreateWindowExW(0, L"STATIC", L"Type:", WS_CHILD|SS_LEFT,
+          { CreateWindowExW(0, L"STATIC", L"Type:", WS_CHILD|SS_LEFT|SS_CENTERIMAGE,
                 SCALE(18),y+SCALE(3),SCALE(44),SCALE(18), hWnd, (HMENU)5005, g_hInst, NULL);
             { HWND hC = CreateWindowExW(0, L"COMBOBOX", NULL,
-                WS_CHILD|CBS_DROPDOWNLIST|WS_VSCROLL,
+                WS_CHILD|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
                 SCALE(70),y,SCALE(80),SCALE(120), hWnd,(HMENU)5002, g_hInst,NULL);
-            SendMessageW(hC, WM_SETFONT, (WPARAM)g_hFont, TRUE);
             SendMessageW(hC, CB_ADDSTRING, 0, (LPARAM)L"All");
             SendMessageW(hC, CB_ADDSTRING, 0, (LPARAM)L"Custom");
             SendMessageW(hC, CB_ADDSTRING, 0, (LPARAM)L"Built-in");
             SendMessageW(hC, CB_ADDSTRING, 0, (LPARAM)L"Scripts");
             SendMessageW(hC, CB_SETCURSEL, 0, 0); }
-            CreateWindowExW(0, L"STATIC", L"Group:", WS_CHILD|SS_LEFT,
+            CreateWindowExW(0, L"STATIC", L"Group:", WS_CHILD|SS_LEFT|SS_CENTERIMAGE,
                 SCALE(162),y+SCALE(3),SCALE(44),SCALE(18), hWnd, (HMENU)5009, g_hInst, NULL);
             { HWND hG = CreateWindowExW(0, L"COMBOBOX", NULL,
-                WS_CHILD|CBS_DROPDOWNLIST|WS_VSCROLL,
+                WS_CHILD|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
                 SCALE(214),y,SCALE(112),SCALE(120), hWnd,(HMENU)5008, g_hInst,NULL);
-            SendMessageW(hG, WM_SETFONT, (WPARAM)g_hFont, TRUE);
             SendMessageW(hG, CB_ADDSTRING, 0, (LPARAM)L"All");
             SendMessageW(hG, CB_SETCURSEL, 0, 0); } }
           int listY = y + SCALE(24);
           g_hCmdList = CreateWindowExW(0, WC_LISTVIEWW, L"",
-              WS_CHILD|WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,
+              WS_CHILD|WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS,
               SCALE(18), listY, SCALE(SETS_W-36), SCALE(160), hWnd, (HMENU)CID_CMD_LIST, g_hInst, NULL);
-          SendMessageW(g_hCmdList, WM_SETFONT, (WPARAM)g_hFont, TRUE);
           ListView_SetExtendedListViewStyle(g_hCmdList, LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
           SetWindowTheme((HWND)SendMessageW(g_hCmdList, LVM_GETHEADER, 0, 0), L"", L"");
           LVCOLUMNW col={0}; col.mask=LVCF_TEXT|LVCF_WIDTH;
@@ -1770,25 +2055,20 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         /* Gestures Tab */
         { int y = tabY + SCALE(6);
           /* Zone 筛选下拉 */
-          { CreateWindowExW(0, L"STATIC", L"Zone:", WS_CHILD|SS_LEFT,
+          { CreateWindowExW(0, L"STATIC", L"Zone:", WS_CHILD|SS_LEFT|SS_CENTERIMAGE,
                 SCALE(18),y+SCALE(3),SCALE(44),SCALE(18), hWnd, (HMENU)5006, g_hInst, NULL);
             { HWND hZ = CreateWindowExW(0, L"COMBOBOX", NULL,
-                WS_CHILD|CBS_DROPDOWNLIST|WS_VSCROLL,
+                WS_CHILD|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_VSCROLL,
                 SCALE(68),y,SCALE(100),SCALE(160), hWnd,(HMENU)5007, g_hInst,NULL);
-            SendMessageW(hZ, WM_SETFONT, (WPARAM)g_hFont, TRUE);
             SendMessageW(hZ, CB_ADDSTRING, 0, (LPARAM)L"All");
             for(int zi=0;zi<ZONE_COUNT;zi++)SendMessageW(hZ,CB_ADDSTRING,0,(LPARAM)ZoneName(zi));
             SendMessageW(hZ, CB_SETCURSEL, 0, 0); } }
           int listY = y + SCALE(24);
           g_hGesList = CreateWindowExW(0, WC_LISTVIEWW, L"",
-              WS_CHILD|WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS,
+              WS_CHILD|WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS,
               SCALE(18), listY, SCALE(SETS_W-36), SCALE(165), hWnd, (HMENU)CID_GES_LIST, g_hInst, NULL);
-          SendMessageW(g_hGesList, WM_SETFONT, (WPARAM)g_hFont, TRUE);
           ListView_SetExtendedListViewStyle(g_hGesList, LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
           SetWindowTheme((HWND)SendMessageW(g_hGesList, LVM_GETHEADER, 0, 0), L"", L"");
-          { LONG gs = GetWindowLongW(g_hGesList, GWL_STYLE);
-            SetWindowLongW(g_hGesList, GWL_STYLE, gs & ~WS_HSCROLL);
-            SetWindowPos(g_hGesList, NULL, 0,0,0,0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED); }
           LVCOLUMNW col2={0}; col2.mask=LVCF_TEXT|LVCF_WIDTH;
           col2.cx=SCALE(80);  col2.pszText=L"Name"; SendMessageW(g_hGesList,LVM_INSERTCOLUMNW,0,(LPARAM)&col2);
           col2.cx=SCALE(105); col2.pszText=L"Chain"; SendMessageW(g_hGesList,LVM_INSERTCOLUMNW,1,(LPARAM)&col2);
@@ -1807,9 +2087,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         /* Hotkeys Tab */
         { int y = tabY + SCALE(6);
           g_hHkList = CreateWindowExW(0, WC_LISTVIEWW, L"",
-              WS_CHILD|WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,
+              WS_CHILD|WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS,
               SCALE(18), y, SCALE(SETS_W-36), SCALE(185), hWnd, (HMENU)CID_HK_LIST, g_hInst, NULL);
-          SendMessageW(g_hHkList, WM_SETFONT, (WPARAM)g_hFont, TRUE);
           ListView_SetExtendedListViewStyle(g_hHkList, LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
           SetWindowTheme((HWND)SendMessageW(g_hHkList, LVM_GETHEADER, 0, 0), L"", L"");
           LVCOLUMNW col3={0}; col3.mask=LVCF_TEXT|LVCF_WIDTH;
@@ -1825,27 +2104,25 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
           CreateWindowExW(0, L"BUTTON", L"Delete", WS_CHILD|WS_TABSTOP,
               SCALE(178),btnY,SCALE(75),SCALE(24), hWnd,(HMENU)CID_HK_DEL, g_hInst,NULL); }
 
-        CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_TABSTOP|ES_AUTOHSCROLL,SCALE(18),SCALE(72),SCALE(444),SCALE(22),hWnd,(HMENU)CID_LIST_SEARCH,g_hInst,NULL);
-        SendDlgItemMessageW(hWnd,CID_LIST_SEARCH,EM_SETCUEBANNER,TRUE,(LPARAM)SC_Text(L"Search name, command or target",L"搜索名称、命令或目标"));
-        CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_READONLY|ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL,SCALE(18),SCALE(262),SCALE(444),SCALE(28),hWnd,(HMENU)CID_LIST_DETAIL,g_hInst,NULL);
+        CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_TABSTOP|ES_AUTOHSCROLL,SCALE(18),SCALE(72),SCALE(444),SCALE(22),hWnd,(HMENU)CID_LIST_SEARCH,g_hInst,NULL);
+        CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_READONLY|ES_AUTOHSCROLL,SCALE(18),SCALE(262),SCALE(444),SCALE(28),hWnd,(HMENU)CID_LIST_DETAIL,g_hInst,NULL);
         CreateWindowExW(0,L"BUTTON",L"Cancel",WS_CHILD|WS_VISIBLE|WS_TABSTOP,SCALE(294),SCALE(340),SCALE(60),SCALE(26),hWnd,(HMENU)CID_CANCEL,g_hInst,NULL);
         g_hStatus = CreateWindowExW(0, L"STATIC", L"● Listening",
             WS_CHILD|WS_VISIBLE|SS_LEFT, SCALE(18), SCALE(344), SCALE(SETS_W-228), SCALE(18),
             hWnd,(HMENU)CID_STATUS, g_hInst,NULL);
-        SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)g_hFont, TRUE);
         /* Save + Help 按钮固定在右下角，所有标签页可见 */
         CreateWindowExW(0, L"BUTTON", L"Help",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
             SCALE(SETS_W-200), SCALE(340), SCALE(55), SCALE(24),
             hWnd,(HMENU)5001, g_hInst,NULL);
-        CreateWindowExW(0, L"BUTTON", L"Save && Apply",
+        SetPropW(CreateWindowExW(0, L"BUTTON", L"Save && Apply",
             WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
-            SCALE(SETS_W-138), SCALE(340), SCALE(120), SCALE(24),
-            hWnd,(HMENU)CID_BTN_SAVE, g_hInst,NULL);
-        EnumChildWindows(hWnd,Settings_SetControlFont,(LPARAM)g_hFont);
+            SCALE(SETS_W-136), SCALE(SETS_H-44), SCALE(120), SCALE(30),
+            hWnd,(HMENU)CID_BTN_SAVE, g_hInst,NULL), L"SC_SkinPrimary", (HANDLE)1);
+        EnumChildWindows(hWnd,UI_SetFont,(LPARAM)g_hFont);
 
         /* 填充数据 */
-        { SendMessageW(g_hMouseBtn, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+        {
           SendMessageW(g_hMouseBtn, CB_ADDSTRING, 0, (LPARAM)L"Right Button");
           SendMessageW(g_hMouseBtn, CB_ADDSTRING, 0, (LPARAM)L"Middle Button");
           SendMessageW(g_hMouseBtn, CB_SETCURSEL, (WPARAM)(g_cfg.mouseButton-1), 0); }
@@ -1856,16 +2133,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         { wchar_t opacityText[16];
           swprintf(opacityText, 16, L"%d%%", g_cfg.dashboardOpacity);
           SetWindowTextW(g_hDashOpacityValue, opacityText); }
-        /* General tab 控件字体 */
         { HWND c;
-          c=GetDlgItem(hWnd,3002); SendMessageW(c,WM_SETFONT,(WPARAM)g_hFont,TRUE);
+          c=GetDlgItem(hWnd,3002);
           { wchar_t mb[32]; swprintf(mb,32,L"%d",g_cfg.minGesture); SetWindowTextW(c,mb); }
-          c=GetDlgItem(hWnd,3003); SendMessageW(c,WM_SETFONT,(WPARAM)g_hFont,TRUE);
+          c=GetDlgItem(hWnd,3003);
           { wchar_t mt[32]; swprintf(mt,32,L"%d",g_cfg.matchThreshold); SetWindowTextW(c,mt); }
-          SendMessageW(g_hToggleHK, WM_SETFONT, (WPARAM)g_hFont, TRUE);
           SetWindowSubclass(g_hToggleHK, TglHKProc, CID_TOGGLE_HK, 0); }
         if (g_cfg.toggleLabel[0]) UI_SetUtf8(g_hToggleHK,g_cfg.toggleLabel);
-        else SetWindowTextW(g_hToggleHK, L"Click to bind");
         SendMessageW(GetDlgItem(hWnd,CID_AUTOSTART), BM_SETCHECK, g_cfg.autoStart?BST_CHECKED:BST_UNCHECKED,0);
         SendMessageW(GetDlgItem(hWnd,3004), BM_SETCHECK, g_cfg.trailEnabled?BST_CHECKED:BST_UNCHECKED,0);
         SendMessageW(GetDlgItem(hWnd,3005), BM_SETCHECK, g_cfg.zoneLinesEnabled?BST_CHECKED:BST_UNCHECKED,0);
@@ -1894,13 +2168,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         g_settingsDirty=0;
         Settings_ApplyLanguage(hWnd);
         Settings_RestoreColumns(1);
+        SkinUi_Attach(hWnd);
+        Settings_ApplyMetrics(hWnd);
         Settings_LayoutLists(hWnd);
         Tab_Refresh(hWnd);
         return 0;
     }
-
-    case WM_SC_DEFER_SAVE:
-        UI_Apply(hWnd);return 0;
 
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE) {
@@ -1931,15 +2204,17 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
             wchar_t opacityText[16];
             swprintf(opacityText, 16, L"%d%%", opacity);
             SetWindowTextW(g_hDashOpacityValue, opacityText);
+            InvalidateRect(g_hDashOpacity, NULL, FALSE);
             UI_Dirty();return 0;
         }
         break;
 
     case WM_NOTIFY: {
         NMHDR *nm = (NMHDR*)lp;
+        { LRESULT drawn; if (SkinUi_CustomDraw(nm, &drawn)) return drawn; }
+        SkinUi_OnNotify(nm);
         if(g_settingsColumnsReady && !g_settingsRestoringColumns &&
-           (nm->code==HDN_ENDTRACKW || nm->code==HDN_ENDTRACKA ||
-            nm->code==HDN_ITEMCHANGEDW || nm->code==HDN_ITEMCHANGEDA)) {
+           (nm->code==HDN_ENDTRACKW || nm->code==HDN_ITEMCHANGEDW)) {
             NMHEADERW *header=(NMHEADERW*)lp;
             const HWND lists[]={g_hCmdList,g_hGesList,g_hHkList};
             if(header->pitem && (header->pitem->mask&HDI_WIDTH))
@@ -1948,16 +2223,27 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
                 }
         }
         if(nm->code==LVN_COLUMNCLICK && nm->idFrom==CID_CMD_LIST){NMLISTVIEW *event=(NMLISTVIEW*)lp;g_commandSortDescending=event->iSubItem==g_commandSortColumn?!g_commandSortDescending:0;g_commandSortColumn=event->iSubItem;CmdList_Fill();return 0;}
-        if(nm->code==LVN_ITEMCHANGED && (nm->idFrom==CID_CMD_LIST || nm->idFrom==CID_GES_LIST || nm->idFrom==CID_HK_LIST)){Settings_UpdateDetail(nm->hwndFrom);return 0;}
+        if(nm->code==LVN_ITEMCHANGED && (nm->idFrom==CID_CMD_LIST || nm->idFrom==CID_GES_LIST || nm->idFrom==CID_HK_LIST)){
+            /* Rebuilding a list reports every row; update only for selection changes. */
+            NMLISTVIEW *change=(NMLISTVIEW*)lp;
+            if((change->uChanged&LVIF_STATE) && ((change->uOldState^change->uNewState)&LVIS_SELECTED))Settings_UpdateDetail(nm->hwndFrom);
+            return 0;
+        }
         if(nm->code==NM_DBLCLK){if(nm->idFrom==CID_CMD_LIST)SendMessageW(hWnd,WM_COMMAND,CID_CMD_EDIT,0);if(nm->idFrom==CID_GES_LIST)SendMessageW(hWnd,WM_COMMAND,CID_GES_EDIT,0);if(nm->idFrom==CID_HK_LIST)SendMessageW(hWnd,WM_COMMAND,CID_HK_EDIT,0);return 0;}
         if (nm->idFrom == CID_TAB && nm->code == TCN_SELCHANGE) {
             g_activeTab = (int)SendMessageW(g_hTab, TCM_GETCURSEL, 0, 0);
-            Tab_Refresh(hWnd); return 0;
+            Tab_Refresh(hWnd);
+            /* The details field is shared; show the selection of the page now open. */
+            if (g_activeTab == TAB_COMMANDS) Settings_UpdateDetail(g_hCmdList);
+            else if (g_activeTab == TAB_GESTURES) Settings_UpdateDetail(g_hGesList);
+            else if (g_activeTab == TAB_HOTKEYS) Settings_UpdateDetail(g_hHkList);
+            return 0;
         }
         break;
     }
 
     case WM_COMMAND: {
+        SkinUi_OnCommand(wp, lp);
         if(!IsWindowEnabled(hWnd))return 0;
         WORD cid = LOWORD(wp), code = HIWORD(wp);
         if(cid==CID_CANCEL){DestroyWindow(hWnd);return 0;}
@@ -1978,12 +2264,14 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
             Settings_UpdateEnabled(hWnd);
             return 0;
         }
-        if (cid == CID_DASH_THEME && code == CBN_SELCHANGE) {
-            LRESULT row = SendMessageW(g_hDashTheme, CB_GETCURSEL, 0, 0);
-            int theme = (int)SendMessageW(g_hDashTheme, CB_GETITEMDATA, row, 0);
-            if (theme >= 0 && theme < DASH_THEME_COUNT) {
-                g_cfg.dashboardTheme = theme;
+        if ((cid == CID_UI_STYLE_SKY || cid == CID_UI_STYLE_POP) && code == BN_CLICKED) {
+            /* The draft keeps the choice; Save & Apply restyles the running windows. */
+            int style = cid == CID_UI_STYLE_POP ? UI_STYLE_POP : UI_STYLE_SKY;
+            Settings_ShowStyle(hWnd, style);
+            if (g_cfg.uiStyle != style) {
+                g_cfg.uiStyle = style;
                 UI_Dirty();
+                Settings_Reskin(hWnd);
             }
             return 0;
         }
@@ -2046,10 +2334,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
             } return 0; }
         /* 开关快捷键 */
         if (cid == CID_TOGGLE_HK && code == BN_CLICKED) {
-            g_tglCap = 1; SetWindowTextA(g_hToggleHK, "...");
+            g_tglCap = 1; UI_KeyButtonWaiting(g_hToggleHK, 1, g_cfg.toggleLabel);
             SetWindowTextW(g_hStatus, SC_Text(L"⌨ Press key for toggle...",L"⌨ 请按启用 / 暂停快捷键...")); SetFocus(g_hToggleHK);
             return 0; }
-        if(cid==CID_AUTOSTART && code==BN_CLICKED){UI_Dirty();return 0;}
 
         /* 颜色按钮 → ChooseColor */
         if ((cid == CID_GLOW_COLOR || cid == CID_INNER_COLOR || cid == CID_ZONE_COLOR)
@@ -2073,7 +2360,6 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
             }
             return 0;
         }
-        /* Save */
         if (cid == 5001 && code == BN_CLICKED) {
             /* Help 弹窗（可滚动） */
             if (g_hHelpDlg) { SetForegroundWindow(g_hHelpDlg); return 0; }
@@ -2102,8 +2388,16 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         break;
     }
 
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT *measure = (MEASUREITEMSTRUCT*)lp;
+        if (measure->CtlType != ODT_COMBOBOX) break;
+        measure->itemHeight = measure->itemID == (UINT)-1 ? SCALE(18) : SCALE(26);
+        return TRUE;
+    }
+
     case WM_DRAWITEM: {
         LPDRAWITEMSTRUCT ds = (LPDRAWITEMSTRUCT)lp;
+        if (ds->CtlType == ODT_COMBOBOX) { SkinUi_DrawComboItem(ds); return TRUE; }
         COLORREF clr = 0;
         switch (ds->CtlID) {
             case CID_GLOW_COLOR:  clr = g_glowColor;  break;
@@ -2111,52 +2405,22 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
             case CID_ZONE_COLOR:  clr = g_zoneColor;  break;
             default: return DefWindowProcW(hWnd, msg, wp, lp);
         }
-        /* 按钮边框 */
-        UINT df = DFCS_BUTTONPUSH;
-        if (ds->itemState & ODS_SELECTED) df |= DFCS_PUSHED;
-        if (ds->itemState & ODS_DISABLED) df |= DFCS_INACTIVE;
-        DrawFrameControl(ds->hDC, &ds->rcItem, DFC_BUTTON, df);
-        /* A color chip and readable value share the same picker button. */
-        { HBRUSH hbr = CreateSolidBrush(clr);
-          HPEN   hpn = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
-          RECT rc = ds->rcItem;
-          InflateRect(&rc, -SCALE(5), -SCALE(4));
-          rc.right = rc.left + SCALE(18);
-          if (ds->itemState & ODS_SELECTED) OffsetRect(&rc, 1, 1);
-          HBRUSH oldBr = SelectObject(ds->hDC, hbr);
-          HPEN   oldPn = SelectObject(ds->hDC, hpn);
-          Rectangle(ds->hDC, rc.left, rc.top, rc.right, rc.bottom);
-          SelectObject(ds->hDC, oldBr);
-          SelectObject(ds->hDC, oldPn);
-          DeleteObject(hpn); DeleteObject(hbr); }
-        { wchar_t text[16];
-          GetWindowTextW(ds->hwndItem,text,16);
-          RECT rc = ds->rcItem;
-          rc.left += SCALE(30); rc.right -= SCALE(5);
-          if (ds->itemState & ODS_SELECTED) OffsetRect(&rc,1,1);
-          HFONT old = SelectObject(ds->hDC,g_hFont);
-          int oldMode = SetBkMode(ds->hDC,TRANSPARENT);
-          COLORREF oldColor = SetTextColor(ds->hDC,GetSysColor(
-              ds->itemState & ODS_DISABLED ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
-          DrawTextW(ds->hDC,text,-1,&rc,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
-          SetTextColor(ds->hDC,oldColor); SetBkMode(ds->hDC,oldMode);
-          SelectObject(ds->hDC,old); }
-        /* 焦点框 */
-        if (ds->itemState & ODS_FOCUS) {
-            RECT fr = ds->rcItem; InflateRect(&fr, -2, -2);
-            DrawFocusRect(ds->hDC, &fr); }
+        SkinUi_DrawSwatch(ds, clr);
         return TRUE;
     }
 
-    case WM_CTLCOLOREDIT: {
+    case WM_ERASEBKGND:
+        SkinUi_PaintWindow(hWnd, (HDC)wp);
+        return 1;
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLORBTN: {
         int cid = GetDlgCtrlID((HWND)lp);
-        if (UseWhiteBg(cid)) { SetBkColor((HDC)wp, RGB(255,255,255)); return (LRESULT)g_hWhiteBr; }
-        break;
-    }
-    case WM_CTLCOLORSTATIC: {
-        SetBkMode((HDC)wp, TRANSPARENT);
-        SetTextColor((HDC)wp,GetSysColor(IsWindowEnabled((HWND)lp) ? COLOR_BTNTEXT : COLOR_GRAYTEXT));
-        return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        int secondary = cid == 3015 || cid == CID_DASH_QUICK_HINT ||
+                        cid == CID_APPEAR_COLOR || cid == CID_APPEAR_WIDTH;
+        return SkinUi_CtlColor(msg, (HDC)wp, (HWND)lp, secondary);
     }
 
     case WM_SIZE:
@@ -2177,9 +2441,17 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         for(HWND child=GetWindow(hWnd,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){RECT cr;GetWindowRect(child,&cr);MapWindowPoints(NULL,hWnd,(POINT*)&cr,2);MoveWindow(child,MulDiv(cr.left,g_dpiScale,previous),MulDiv(cr.top,g_dpiScale,previous),MulDiv(cr.right-cr.left,g_dpiScale,previous),MulDiv(cr.bottom-cr.top,g_dpiScale,previous),FALSE);}
         HFONT old=g_hFont;g_hFont=UI_CreateFont();EnumChildWindows(hWnd,UI_SetFont,(LPARAM)g_hFont);if(old)DeleteObject(old);
         Settings_RestoreColumns(0);
-        SetWindowPos(hWnd,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);Settings_LayoutLists(hWnd);return 0;
+        SetWindowPos(hWnd,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+        Settings_ApplyMetrics(hWnd);Settings_LayoutLists(hWnd);return 0;
     }
-    case WM_CLOSE: DestroyWindow(hWnd); return 0;
+    case WM_CLOSE:
+        /* Escape, Alt+F4 and the title-bar button arrive here. Only the Cancel
+           button discards an unapplied draft without asking first. */
+        if (g_settingsDirty && MessageBoxW(hWnd,
+                SC_Text(L"Some settings have not been applied.\n\nClick OK to discard them and close, or Cancel to keep editing.",
+                        L"设置中还有尚未应用的修改。\n\n点“确定”放弃这些修改并关闭，点“取消”返回继续编辑。"),
+                L"ShortCutter", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return 0;
+        DestroyWindow(hWnd); return 0;
     case WM_DESTROY:
         KillTimer(hWnd,SETTINGS_VIEW_TIMER);Settings_CaptureColumns();
         Settings_SaveSize();
@@ -2194,9 +2466,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
         g_hDlg = NULL;
         g_hDashOpacity = NULL;
         g_hDashOpacityValue = NULL;
-        g_hDashTheme = NULL;
         if (g_hFont) { DeleteObject(g_hFont); g_hFont = NULL; }
-        if (g_hWhiteBr) { DeleteObject(g_hWhiteBr); g_hWhiteBr = NULL; }
+        if (g_settingsRowImages) { ImageList_Destroy(g_settingsRowImages); g_settingsRowImages = NULL; }
+        SkinUi_ReleaseResources();
+        /* Saving the layout above ran with the mouse hook still detached. */
+        Gesture_SetSuspended(0);
         return 0;
     }
     return DefWindowProcW(hWnd, msg, wp, lp);
@@ -2217,10 +2491,13 @@ static void UI_RegisterClass(void)
 }
 
 
-void UI_Show(HWND hParent)
+void UI_Show(void)
 {
-    (void)hParent;
     if (g_hDlg) { SetForegroundWindow(g_hDlg); ShowWindow(g_hDlg, SW_SHOW); return; }
+    /* The low-level mouse hook shares this UI thread. Merely bypassing
+       gestures in its callback still stalls the system cursor during UI work. */
+    Gesture_SetSuspended(1);
+    Gesture_DiscardPendingEvents();
     Scripts_ScanAndSync();g_uiDraft=*UI_ActualConfig();g_uiEditing=1;g_settingsDirty=0;g_listQuery[0]=0;g_selectedGroup[0]=0;
     g_settingsColumnsReady=0;
     g_settingsWindowWidth=g_cfg.settingsWidth;g_settingsWindowHeight=g_cfg.settingsHeight;
@@ -2233,11 +2510,20 @@ void UI_Show(HWND hParent)
     g_hDlg = CreateWindowExW(exStyle, L"ShortCutterSettings",
         SC_Text(L"ShortCutter - Settings",L"ShortCutter - 设置"), style,
         frame.left,frame.top,frame.right-frame.left,frame.bottom-frame.top, NULL, NULL, g_hInst, NULL);
-    if (g_hWnd) SetWindowLongPtrW(g_hDlg, GWLP_HWNDPARENT, (LONG_PTR)g_hWnd);
+    DWORD error=g_hDlg?ERROR_SUCCESS:GetLastError();
+    if (g_hDlg && g_hWnd) SetWindowLongPtrW(g_hDlg, GWLP_HWNDPARENT, (LONG_PTR)g_hWnd);
+    if (!g_hDlg) {
+        g_uiEditing=0;Gesture_SetSuspended(0);
+        SC_ReportError(SC_Text(L"Open settings window",L"打开设置窗口"),error);
+    }
 }
 
 BOOL UI_ProcessDialogMessage(MSG *message)
 {
+    /* Leave high-frequency movement, paint and timer traffic directly to its
+       target rather than checking every dialog and its owner for each sample. */
+    if (message->message==WM_MOUSEMOVE || message->message==WM_NCMOUSEMOVE ||
+        message->message==WM_PAINT || message->message==WM_TIMER) return FALSE;
     HWND windows[]={g_hCmdDlg,g_hRecDlg,g_hHkDlg,g_hScanDlg,g_hHelpDlg,g_hDlg};
     for(int i=0;i<6;i++)if(windows[i] && IsWindowEnabled(windows[i]) &&
        (message->hwnd==windows[i] || IsChild(windows[i],message->hwnd))){

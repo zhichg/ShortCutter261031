@@ -22,12 +22,60 @@ static LRESULT Preview_NextHook(HHOOK hook,int code,WPARAM message,LPARAM param)
 #define GetAsyncKeyState Preview_KeyState
 #define CallNextHookEx Preview_NextHook
 #include "../src/ui.c"
+#include "../src/pinyin.c"
 
 static LRESULT TestKey(UINT vk,int extended,int up,DWORD time,int injected)
 {
     KBDLLHOOKSTRUCT key={0};key.vkCode=vk;key.time=time;
     key.flags=(extended?LLKHF_EXTENDED:0)|(injected?LLKHF_INJECTED:0)|(up?LLKHF_UP:0);
     return Cmd_RecordHook(HC_ACTION,up?WM_KEYUP:WM_KEYDOWN,(LPARAM)&key);
+}
+
+/* The dialog paints the rounded field around each edit, beyond the edit's
+   own rectangle. All of a field has to be repainted when its edit is hidden,
+   shown, disabled or enabled, or an outline of the old state stays on screen. */
+static void SettlePaint(void)
+{
+    RedrawWindow(g_hCmdDlg,NULL,NULL,RDW_VALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
+}
+static int FieldAwaitsPaint(int id)
+{
+    RECT box=SkinUi_FieldBox(GetDlgItem(g_hCmdDlg,id),g_hCmdDlg);
+    HRGN pending=CreateRectRgn(0,0,0,0),unpainted=CreateRectRgnIndirect(&box);
+    GetUpdateRgn(g_hCmdDlg,pending,FALSE);
+    int whole=CombineRgn(unpainted,unpainted,pending,RGN_DIFF)==NULLREGION;
+    DeleteObject(pending);DeleteObject(unpainted);
+    return whole;
+}
+static void TestFieldRepaint(void)
+{
+    const int fields[]={CID_CMD_DLG_PATH,CID_CMD_DLG_ARGS,CID_CMD_DLG_DIR,CID_CMD_DLG_KEYS};
+    const int types[]={CMD_RUN,CMD_KEYS,CMD_SCRIPT,CMD_KEYS};
+    int switched=0;
+    assert(IsWindowVisible(g_hCmdDlg));
+    for(size_t step=0;step<sizeof(types)/sizeof(types[0]);step++){
+        int shown[4];
+        for(int i=0;i<4;i++)shown[i]=IsWindowVisible(GetDlgItem(g_hCmdDlg,fields[i]));
+        SettlePaint();
+        SendMessageW(g_hCmdDlgType,CB_SETCURSEL,types[step],0);
+        SendMessageW(g_hCmdDlg,WM_COMMAND,MAKEWPARAM(CID_CMD_DLG_TYPE,CBN_SELCHANGE),(LPARAM)g_hCmdDlgType);
+        for(int i=0;i<4;i++){
+            if(!!IsWindowVisible(GetDlgItem(g_hCmdDlg,fields[i]))==!!shown[i])continue;
+            assert(FieldAwaitsPaint(fields[i]));switched++;
+        }
+    }
+    assert(switched==16);
+    /* Recording disables the name field. As after a mouse click, the Record
+       button already has the focus, so no focus change repaints the field. */
+    g_testHooks=1;g_testForeground=g_hCmdDlg;
+    SetFocus(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_RECORD));SettlePaint();
+    Cmd_RecordStart();
+    assert(g_cmdRecordHook && !IsWindowEnabled(g_hCmdDlgName) && FieldAwaitsPaint(CID_CMD_DLG_NAME));
+    SettlePaint();
+    Cmd_RecordStop();
+    assert(!g_cmdRecordHook && IsWindowEnabled(g_hCmdDlgName) && FieldAwaitsPaint(CID_CMD_DLG_NAME));
+    g_testHooks=0;
+    puts("PASS: fields are repainted whole when the type switch or recording changes them");
 }
 
 static void TestDialog(void)
@@ -90,19 +138,7 @@ static void TestDialog(void)
     Cmd_RecordStart();int unhooks=g_testUnhooks;
     DestroyWindow(g_hCmdDlg);assert(!g_cmdRecordHook && g_testUnhooks==unhooks+1);
 
-    /* Locked built-in commands cannot be overwritten or cleared. */
-    int locked=g_cfg.commandCount;
-    Command *builtin=&g_cfg.commands[locked];memset(builtin,0,sizeof(*builtin));
-    builtin->id=Config_AllocateCommandId(UI_ActualConfig());builtin->type=CMD_KEYS;builtin->locked=1;
-    SC_CopyUtf8(builtin->name,sizeof(builtin->name),"Ctrl+T");
-    SC_CopyUtf8(builtin->keySeq,sizeof(builtin->keySeq),"{Ctrl down}{T}{Ctrl up}");
-    g_cfg.commandCount++;CmdDlg_Show(NULL,locked);g_testForeground=g_hCmdDlg;
-    SC_CopyUtf8(previous,sizeof(previous),g_cmdKeySeq);
-    assert(!IsWindowEnabled(GetDlgItem(g_hCmdDlg,CID_CMD_DLG_RECORD)));
-    SendMessageW(g_hCmdDlg,WM_COMMAND,CID_CMD_DLG_RECORD,0);assert(!g_cmdRecordHook);
-    SendMessageW(g_hCmdDlg,WM_COMMAND,CID_CMD_DLG_CLEAR,0);assert(!strcmp(previous,g_cmdKeySeq));
-    DestroyWindow(g_hCmdDlg);
-    puts("PASS: read-only preview, recording controls, shortcut capture, save/reopen, cancellation, focus loss, limits and locked commands");
+    puts("PASS: read-only preview, recording controls, shortcut capture, save/reopen, cancellation, focus loss and limits");
 }
 
 int main(int argc,char **argv)
@@ -127,7 +163,7 @@ int main(int argc,char **argv)
     KeyRecord_Event(&sample,VK_LCONTROL,0,1,400);
     KeyRecord_Finish(&sample);
     SC_CopyUtf8(g_cmdKeySeq,sizeof(g_cmdKeySeq),sample.sequence);Cmd_RecordPreview();
-    if(argc>1 && !strcmp(argv[1],"--check")){TestDialog();return 0;}
+    if(argc>1 && !strcmp(argv[1],"--check")){TestFieldRepaint();TestDialog();return 0;}
     MSG message;
     while(g_hCmdDlg && GetMessageW(&message,NULL,0,0)>0) {
         if(!UI_ProcessDialogMessage(&message)){TranslateMessage(&message);DispatchMessageW(&message);}

@@ -107,7 +107,7 @@ static BOOL ProbeUnregister(HWND w,int id){(void)w;(void)id;failures++;return TR
 AppConfig g_cfg;
 int g_enabled=1;
 HWND g_hWnd=(HWND)(INT_PTR)7;
-void UI_Show(HWND w){(void)w;}
+void UI_Show(void) { }
 void Dashboard_Show(void){}
 int Dashboard_IsVisible(void){return TRUE;}
 void Dashboard_RecordUsage(int id){usageCount++;lastUsage=id;}
@@ -136,17 +136,17 @@ static void TestFocusSwitchingMacros(void)
  const char *seq[]={
   "{vkA2 down}{Sleep 125}{vkA4 down}{Sleep 31}{vk09 down}{Sleep 172}{vkA4 up}{vk09 up}{Sleep 31}{vkA2 up}",
   "{vkA2 down}{Sleep 78}{vkA4 down}{Sleep 62}{vk09 down}{Sleep 141}{vkA4 up}{Sleep 16}{vk09 up}{Sleep 78}{vkA2 up}",
-  "{Ctrl down}{Alt down}{Tab}{Alt up}{Ctrl up}"
+  "{vk11 down}{vk12 down}{vk09 down}{vk09 up}{vk12 up}{vk11 up}"
  };
  for(int sample=0;sample<3;sample++){
   Reset();focusOnTab=1;CommandAt(0,99+sample,CMD_KEYS,seq[sample]);Action_ExecuteCommand(99+sample);
   for(int tick=0;tick<64 && (g_jobCount || g_actionBusy);tick++){if(g_macroDue)clockMs=g_macroDue;Tick();}
   Check(foregroundChanges && !errorCount && usageCount==1 && sends==6 && !g_actionBusy,
-        "recorded test/test1 and legacy Ctrl+Alt+Tab finish their releases after focus changes");
+        "recorded and generic Ctrl+Alt+Tab macros finish their releases after focus changes");
   int held=0;for(int vk=0;vk<256;vk++)held+=g_macroOwned[vk];
   Check(!held && (inputs[5].ki.dwFlags&KEYEVENTF_KEYUP),"focus-switching shortcut leaves no macro keys held");
  }
- Reset();focusOnTab=1;CommandAt(0,102,CMD_KEYS,"{Alt down}{Tab}{X}{Alt up}");Action_ExecuteCommand(102);Tick();Tick();
+ Reset();focusOnTab=1;CommandAt(0,102,CMD_KEYS,"{vk12 down}{vk09 down}{vk09 up}{vk58 down}{vk58 up}{vk12 up}");Action_ExecuteCommand(102);Tick();Tick();
  int sentX=0;for(int i=0;i<sends;i++)if(inputs[i].ki.wVk=='X')sentX=1;
  Check(errorCount==1 && !sentX && !usageCount && !g_actionBusy,
        "focus change caused during a single timer tick cannot send a later key to another window");
@@ -154,24 +154,24 @@ static void TestFocusSwitchingMacros(void)
 int main(void)
 {
  Reset();
- Check(Validate("{Ctrl down}{C}{Ctrl up} \r\n\t"),"balanced macro accepts trailing whitespace");
- Check(!Validate("{NoSuchKey}")&&!Validate("{C")&&!Validate("C")&&!Validate("{Ctrl down}"),"invalid tokens and unmatched presses are rejected");
- Check(!Validate("{C up}")&&!Validate("{Sleep 5001}")&&!Validate("{Sleep -1}")&&!Validate("{Sleep 3x}"),"invalid releases and delays are rejected");
+ Check(Validate("{vk11 down}{vk43 down}{vk43 up}{vk11 up} \r\n\t"),"balanced macro accepts trailing whitespace");
+ Check(!Validate("{NoSuchKey}")&&!Validate("{C")&&!Validate("C")&&!Validate("{vk11 down}"),"invalid tokens and unmatched presses are rejected");
+ Check(!Validate("{vk43 up}")&&!Validate("{Sleep 5001}")&&!Validate("{Sleep -1}")&&!Validate("{Sleep 3x}"),"invalid releases and delays are rejected");
  char unterminated[SC_KEYS_CAP];memset(unterminated,' ',sizeof(unterminated));Check(!Validate(unterminated),"unterminated sequence parsing is bounded");
- char boundary[64]="{C} ";memcpy(boundary+5,"{D}",4);CommandAt(0,1,CMD_KEYS,boundary);Action_ExecuteCommand(1);Tick();Tick();
+ char boundary[64]="{vk43 down}{vk43 up} ";memcpy(boundary+22,"{vk44 down}{vk44 up}",21);CommandAt(0,1,CMD_KEYS,boundary);Action_ExecuteCommand(1);Tick();Tick();
  Check(sends==2&&inputs[0].ki.wVk=='C'&&inputs[1].ki.wVk=='C',"trailing whitespace never executes bytes after NUL");
  Check(!inputs[0].ki.wScan&&!inputs[0].ki.time&&!inputs[0].ki.dwExtraInfo,"INPUT fields are initialized");
  Check(usageCount==1&&lastUsage==1,"macro usage follows successful completion");
- Reset();CommandAt(0,2,CMD_KEYS,"{C}{Sleep 5000}{D}");Action_ExecuteCommand(2);Tick();Tick();
+ Reset();CommandAt(0,2,CMD_KEYS,"{vk43 down}{vk43 up}{Sleep 5000}{vk44 down}{vk44 up}");Action_ExecuteCommand(2);Tick();Tick();
  Check(sends==2&&g_actionBusy==1&&g_macroDue>clockMs&&!usageCount,"delay never sleeps the main thread");
  clockMs=g_macroDue-1;Tick();Check(sends==2,"timer respects macro delay");clockMs=g_macroDue;Tick();Check(sends==4&&usageCount==1,"timer resumes keys in order");
- Reset();CommandAt(0,3,CMD_KEYS,"{Ctrl down}{Sleep 20}{C}{Ctrl up}");Action_ExecuteCommand(3);Tick();Tick();Action_Cancel();
+ Reset();CommandAt(0,3,CMD_KEYS,"{vk11 down}{Sleep 20}{vk43 down}{vk43 up}{vk11 up}");Action_ExecuteCommand(3);Tick();Tick();Action_Cancel();
  Check(sends==2&&inputs[1].ki.wVk==VK_CONTROL&&(inputs[1].ki.dwFlags&KEYEVENTF_KEYUP)&&!usageCount,"cancel releases owned keys");
- Reset();keyState[VK_CONTROL]=1;CommandAt(0,4,CMD_KEYS,"{Ctrl down}{Sleep 20}{C}{Ctrl up}");Action_ExecuteCommand(4);Tick();Tick();Action_Cancel();
+ Reset();keyState[VK_CONTROL]=1;CommandAt(0,4,CMD_KEYS,"{vk11 down}{Sleep 20}{vk43 down}{vk43 up}{vk11 up}");Action_ExecuteCommand(4);Tick();Tick();Action_Cancel();
  Check(!sends,"cancel preserves physically held Ctrl");
- Reset();failSendAt=2;CommandAt(0,5,CMD_KEYS,"{Ctrl down}{C}{Ctrl up}");Action_ExecuteCommand(5);Tick();Tick();
+ Reset();failSendAt=2;CommandAt(0,5,CMD_KEYS,"{vk11 down}{vk43 down}{vk43 up}{vk11 up}");Action_ExecuteCommand(5);Tick();Tick();
  Check(errorCount==1&&!usageCount&&sends==3&&inputs[2].ki.wVk==VK_CONTROL&&(inputs[2].ki.dwFlags&KEYEVENTF_KEYUP),"input failure releases owned keys without usage");
- Reset();CommandAt(0,6,CMD_KEYS,"{Ctrl down}{Sleep 20}{C}{Ctrl up}");Action_ExecuteCommand(6);Tick();Tick();foregroundChanges=1;clockMs=g_macroDue;Tick();
+ Reset();CommandAt(0,6,CMD_KEYS,"{vk11 down}{Sleep 20}{vk43 down}{vk43 up}{vk11 up}");Action_ExecuteCommand(6);Tick();Tick();foregroundChanges=1;clockMs=g_macroDue;Tick();
  Check(errorCount==1&&sends==2&&!usageCount,"focus change during delay cancels macro");
  Reset();CommandAt(0,10,CMD_RUN,"D:\\Documents\\new.txt");Action_ExecuteCommand(10);Tick();
  Check(worker&&!shellCount&&!usageCount,"launch uses a deferred worker");
@@ -212,3 +212,4 @@ int main(void)
  TestFocusSwitchingMacros();
  Action_Shutdown();printf("Checks: %d; Failures: %d\n",checks,failures);return failures?1:0;
 }
+

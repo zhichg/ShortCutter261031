@@ -9,6 +9,8 @@ int main(void){
  g_hInst=GetModuleHandleW(NULL);SetProcessDPIAware();INITCOMMONCONTROLSEX controls={sizeof(controls),ICC_WIN95_CLASSES};InitCommonControlsEx(&controls);
  GetCurrentDirectoryW(SC_PATH_CAP,g_exeDir);wchar_t temp[SC_PATH_CAP];GetTempPathW(SC_PATH_CAP,temp);GetTempFileNameW(temp,L"sct",0,ini);Config_SetDefaults();Add(901,"Visible command");Open();Pump();
  oldParent=(WNDPROC)SetWindowLongPtrW(g_hDlg,GWLP_WNDPROC,(LONG_PTR)ParentPaint);oldTab=(WNDPROC)SetWindowLongPtrW(g_hTab,GWLP_WNDPROC,(LONG_PTR)TabPaint);
+ /* The first visit to each page creates its cached skin brushes; measure after that. */
+ for(int page=0;page<5;page++){SelectPage(page);Pump();}
  int visibleOK=1,cleared=1,painted=1;DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
  for(int cycle=0;cycle<12;cycle++)for(int page=0;page<5;page++){
    SelectPage(TAB_COMMANDS);
@@ -19,7 +21,7 @@ int main(void){
    int e=erases,t=tabPaints;SelectPage(page);
    if(erases<=e || tabPaints<=t)painted=0;
    if(IsWindowVisible(g_hCmdList)!=(page==TAB_COMMANDS) || IsWindowVisible(g_hGesList)!=(page==TAB_GESTURES) || IsWindowVisible(g_hHkList)!=(page==TAB_HOTKEYS) || IsWindowVisible(GetDlgItem(g_hDlg,CID_GROUP_STARTUP))!=(page==TAB_GENERAL) || IsWindowVisible(GetDlgItem(g_hDlg,CID_GROUP_DASH_APPEAR))!=(page==TAB_DASHBOARD))visibleOK=0;
-   if(page<TAB_COMMANDS){dc=GetDC(g_hDlg);COLORREF pixel=GetPixel(dc,mark.left+1,mark.top+1);ReleaseDC(g_hDlg,dc);if(pixel!=GetSysColor(COLOR_BTNFACE))cleared=0;}
+   if(page<TAB_COMMANDS){dc=GetDC(g_hDlg);COLORREF pixel=GetPixel(dc,mark.left+1,mark.top+1);ReleaseDC(g_hDlg,dc);RECT spot={mark.left+1,mark.top+1,mark.left+2,mark.top+2};if(pixel!=SkinUi_SurfaceAt(g_hDlg,&spot))cleared=0;}
  }
  Check(visibleOK,"60 tab switches keep only the selected page visible");Check(painted,"each switch erases the old background and repaints the native tab immediately");Check(cleared,"switching from Commands removes stale list pixels from General and Dashboard");
  Check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before+1,"tab switches do not accumulate drawing resources");

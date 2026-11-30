@@ -13,7 +13,7 @@ void SC_SetEnabled(int enabled) { (void)enabled;abort(); }
 void Dashboard_Show(void) { abort(); }
 int Dashboard_IsVisible(void) { abort(); }
 void Dashboard_RecordUsage(int id) { (void)id;abort(); }
-void UI_Show(HWND parent) { (void)parent;abort(); }
+void UI_Show(void) { abort(); }
 
 static void Valid(KeyRecording *r)
 {
@@ -43,9 +43,8 @@ int main(void)
     assert(wcsstr(preview,L"↓") && wcsstr(preview,L"↑") && wcsstr(preview,L"20 ms"));
     assert(!wcsstr(preview,L"{vk"));
 
-    /* Legacy configuration is still accepted and formatted. */
-    assert(Action_ValidateKeySeq("{Ctrl down}{C}{Ctrl up}{Sleep 100}{Alt down}{F4}{Alt up}",error,256));
-    assert(Action_ValidateKeySeq("{Win down}{Left}{Win up}",error,256));
+    /* Only recorded key codes are accepted. */
+    assert(!Action_ValidateKeySeq("{Ctrl down}{C}{Ctrl up}",error,256));
     assert(!Action_ValidateKeySeq("{vk00}",error,256));
     assert(!Action_ValidateKeySeq("{vkGG}",error,256));
     assert(!Action_ValidateKeySeq("{vk100}",error,256));
@@ -104,6 +103,6 @@ int main(void)
         }
         Valid(&r);
     }
-    puts("PASS: key recording, playback compilation, legacy sequences, all key codes, timing and capacity boundaries");
+    puts("PASS: key recording, playback compilation, all key codes, timing and capacity boundaries");
     return 0;
 }

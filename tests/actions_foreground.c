@@ -206,7 +206,7 @@ LRESULT Action_HandleForeground(UINT message, WPARAM target, LPARAM generation)
 { (void)message; (void)target; (void)generation; return 0; }
 #endif
 
-void UI_Show(HWND parent) { (void)parent; }
+void UI_Show(void) { }
 void Dashboard_Show(void) { }
 int Dashboard_IsVisible(void) { return FALSE; }
 void Dashboard_RecordUsage(int id) { (void)id; usage++; }
@@ -226,7 +226,7 @@ static Command *Reset(void)
     inputThreadActive = denyWorkerOnly = brokerCalls = brokerTimeout = cancelInBroker = 0;
     reportedError = 0; reportedOperation[0] = 0;
     failResultPost = 0;
-    mouseMovementAt = 0; lastDiagnostic[0] = 0;
+    mouseMovementAt = 0; lastDiagnostic[0] = 0; g_lastForegroundStatus = 0;
     minimized = restoreDenied = restoreCommandDenied = restoreCommands = targetDuringRestore = 0;
     restoreAt = 0; restoreDelay = 0;
     g_enabled = 1; g_actionStopped = 0;
@@ -311,11 +311,11 @@ int main(void)
     Reset(); mouseMovementAt = 1100; Run();
     Check(foreground == Window(200) && usage == 1 && !errors,
         "continuous pointer movement after releasing a gesture does not cancel activation of its delayed UI");
-    Check(wcsstr(lastDiagnostic,L"status=1") && wcsstr(lastDiagnostic,L"idleBefore=42") && !wcsstr(lastDiagnostic,L"idleNow=42"),
-        "diagnostic records verified foreground despite the changing mouse idle timestamp");
+    Check(g_lastForegroundStatus == 1 && !lastDiagnostic[0],
+        "verified foreground despite the changing mouse idle timestamp is not written to the log");
     Reset(); mouseMovementAt = 1100; changeInputAt = 1200; Run();
-    Check(!activations && wcsstr(lastDiagnostic,L"status=2") && !errors,
-        "a deliberate key or button action still cancels activation and records the cancellation reason");
+    Check(!activations && g_lastForegroundStatus == 2 && !lastDiagnostic[0] && !errors,
+        "a deliberate key or button action still cancels activation; the routine cancellation is not logged");
     Reset(); visibleAt = 1000; minimized = 1; restoreDelay = 120; Run();
     Check(!minimized && foreground == Window(200) && !shells && !errors && now >= 1120,
         "existing minimized UI is confirmed restored before completing foreground activation");
@@ -323,17 +323,17 @@ int main(void)
     Check(!minimized && restoreCommands == 1 && foreground == Window(200) && !shells && !errors,
         "a rejected asynchronous restore uses one bounded standard restore command");
     Reset(); visibleAt = 1000; minimized = 1; restoreDelay = 120; targetDuringRestore = 1; Run();
-    Check(!minimized && foreground == Window(200) && !shells && !errors && now >= 1120 && wcsstr(lastDiagnostic,L"status=1"),
+    Check(!minimized && foreground == Window(200) && !shells && !errors && now >= 1120 && g_lastForegroundStatus == 1,
         "expected target foreground while restoration is pending is not mistaken for user cancellation");
     Reset(); visibleAt = 1000; minimized = 1; restoreDenied = restoreCommandDenied = 1; Run();
     Check(minimized && !activations && errors == 1 && now <= 3500 && wcsstr(lastDiagnostic,L"stillIconic=1") &&
         wcsstr(lastDiagnostic,L"restoreCommandError=5"),
         "denied restoration remains bounded and is diagnosed instead of falsely claiming foreground success");
     Reset(); visibleAt = 1000; minimized = 1; restoreDelay = 300; changeInputAt = 1100; Run();
-    Check(!activations && wcsstr(lastDiagnostic,L"status=2"),
+    Check(!activations && g_lastForegroundStatus == 2,
         "new deliberate input during restoration cancels later foreground changes");
     Reset(); visibleAt = 1000; minimized = 1; restoreDelay = 300; changeFocusAt = 1100; Run();
-    Check(!activations && foreground == Window(300) && wcsstr(lastDiagnostic,L"status=3"),
+    Check(!activations && foreground == Window(300) && g_lastForegroundStatus == 3,
         "an unrelated foreground change during restoration still cancels activation");
     printf("Checks: %d; Failures: %d\n", checks, failures);
     return failures ? 1 : 0;

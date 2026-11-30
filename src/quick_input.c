@@ -47,7 +47,7 @@ static int Quick_ContextAllows(HWND foreground)
 {
     if (!foreground || !g_enabled || !g_cfg.dashboardQuickInput || Gesture_IsActive() || Quick_MouseBusy()) return 0;
     int desktop = Quick_ClassIs(foreground, L"Progman") || Quick_ClassIs(foreground, L"WorkerW");
-    int explorer = Quick_ClassIs(foreground, L"CabinetWClass") || Quick_ClassIs(foreground, L"ExploreWClass");
+    int explorer = Quick_ClassIs(foreground, L"CabinetWClass");
     if ((!desktop || !g_cfg.dashboardQuickDesktop) &&
         (!explorer || !g_cfg.dashboardQuickExplorer)) return 0;
 

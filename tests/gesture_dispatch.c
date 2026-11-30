@@ -16,8 +16,7 @@ static BOOL ProbeShell(SHELLEXECUTEINFOW *info)
     if(wcscmp(info->lpFile,L"fixture.exe"))failures++;
     launchedAt=GetTickCount64();InterlockedIncrement(&launches);return TRUE;
 }
-void UI_Show(HWND parent){(void)parent;}
-int UI_IsCapturingInput(void){return 0;}
+void UI_Show(void) { }
 void Dashboard_Show(void){}
 int Dashboard_IsVisible(void){return 0;}
 int Dashboard_HandleOutsideClick(POINT point){(void)point;return 0;}
@@ -60,7 +59,7 @@ static LRESULT CALLBACK Sink(HWND window,UINT message,WPARAM wp,LPARAM lp)
             printf("FAIL: MATCH chain=%s sample=%s modifier=%d zone=%d\n",event->chain,
                 g_cfg.gestures[0].chains[0],event->modifier,event->zone);failures++;
         }
-        Gesture_HandleMatch(wp,lp);return 0;
+        Gesture_HandleMatch(lp);return 0;
     }
     if(message==WM_SC_ACTIONRESULT){
         Action_HandleResult(lp);completed++;

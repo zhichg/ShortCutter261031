@@ -10,7 +10,7 @@ static HWND target;
 static HANDLE targetReady;
 static LONG targetActivated;
 static int checks,failures;
-void UI_Show(HWND w){(void)w;}
+void UI_Show(void) { }
 void Dashboard_Show(void){}
 int Dashboard_IsVisible(void){return FALSE;}
 void Dashboard_RecordUsage(int id){(void)id;}

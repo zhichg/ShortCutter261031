@@ -12,8 +12,8 @@ try {
     & $windres src/resource.rc -o $resource
     if ($LASTEXITCODE -ne 0) { throw 'Tab rendering test resources failed.' }
     & $compiler -static -Os -Wall -Wextra -Werror -o $binary tests/settings_tabs.c $resource `
-        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
+        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
     if ($LASTEXITCODE -ne 0) { throw 'Tab rendering test compilation failed.' }
-    & $binary
+    Invoke-ShortCutterTest $binary
     if ($LASTEXITCODE -ne 0) { throw 'Tab rendering test failed.' }
 } finally { Pop-Location }

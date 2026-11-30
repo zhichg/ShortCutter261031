@@ -1,33 +1,9 @@
 #include "main.h"
 #include "resource.h"
+#include "pinyin.h"
 #include <stdlib.h>
-
-/* MinGW-w64 中部分版本缺少 IImageList 声明。 */
-#define SHIL_JUMBO 4
-typedef struct IImageListVtbl IImageListVtbl;
-typedef struct { IImageListVtbl *lpVtbl; } IImageList;
-struct IImageListVtbl {
-    HRESULT (STDMETHODCALLTYPE *QueryInterface)(IImageList*, REFIID, void**);
-    ULONG   (STDMETHODCALLTYPE *AddRef)(IImageList*);
-    ULONG   (STDMETHODCALLTYPE *Release)(IImageList*);
-    HRESULT (STDMETHODCALLTYPE *Add)(IImageList*, HICON, int*);
-    HRESULT (STDMETHODCALLTYPE *ReplaceIcon)(IImageList*, int, HICON, int*);
-    HRESULT (STDMETHODCALLTYPE *SetOverlayImage)(IImageList*, int, int);
-    HRESULT (STDMETHODCALLTYPE *Replace)(IImageList*, int, HICON, HICON);
-    HRESULT (STDMETHODCALLTYPE *AddMasked)(IImageList*, HICON, COLORREF, int*);
-    HRESULT (STDMETHODCALLTYPE *Draw)(IImageList*, void*);
-    HRESULT (STDMETHODCALLTYPE *Remove)(IImageList*, int);
-    HRESULT (STDMETHODCALLTYPE *GetIcon)(IImageList*, int, UINT, HICON*);
-    HRESULT (STDMETHODCALLTYPE *GetImageRect)(IImageList*, int, RECT*);
-    HRESULT (STDMETHODCALLTYPE *GetIconSize)(IImageList*, int*, int*);
-    HRESULT (STDMETHODCALLTYPE *SetIconSize)(IImageList*, int, int);
-    HRESULT (STDMETHODCALLTYPE *GetImageCount)(IImageList*, int*);
-    HRESULT (STDMETHODCALLTYPE *SetImageCount)(IImageList*, UINT);
-    HRESULT (STDMETHODCALLTYPE *SetBkColor)(IImageList*, COLORREF, COLORREF*);
-    HRESULT (STDMETHODCALLTYPE *GetBkColor)(IImageList*, COLORREF*);
-    HRESULT (STDMETHODCALLTYPE *BeginDrag)(IImageList*, int, int, int);
-    HRESULT (STDMETHODCALLTYPE *EndDrag)(IImageList*);
-};
+#include <wctype.h>
+#include <dwmapi.h>
 
 #define DASH_BASE_W       860
 #define DASH_MAX_ROWS       4
@@ -60,41 +36,22 @@ struct IImageListVtbl {
 #define GET_X_LPARAM_SC(lp) ((int)(short)LOWORD(lp))
 #define GET_Y_LPARAM_SC(lp) ((int)(short)HIWORD(lp))
 
-/* The same palette covers the Dashboard, inline notice and folder dialogs. */
-typedef struct {
-    COLORREF window, card, text, secondary, border, separator, accent, hover;
-    COLORREF shadow, search, disabled, buttonDisabled, buttonHot, buttonPressed, error;
-} DashPalette;
-static const DashPalette g_dashPalettes[DASH_THEME_COUNT] = {
-    /* White preserves the original appearance. */
-    {RGB(245,245,247), RGB(255,255,255), RGB(29,29,31), RGB(110,110,115),
-     RGB(226,226,231), RGB(238,238,242), RGB(0,122,255), RGB(239,246,255),
-     RGB(226,226,231), RGB(242,242,247), RGB(155,155,163), RGB(248,248,250),
-     RGB(232,232,238), RGB(226,226,232), RGB(190,55,55)},
-    /* Black uses distinct surfaces and light text rather than pure inversion. */
-    {RGB(20,21,24), RGB(30,32,36), RGB(240,242,245), RGB(168,174,184),
-     RGB(66,69,76), RGB(47,50,56), RGB(0,112,232), RGB(38,55,77),
-     RGB(12,13,15), RGB(42,45,50), RGB(113,119,129), RGB(35,37,42),
-     RGB(53,57,64), RGB(64,69,77), RGB(255,122,122)},
-    /* Gray stays neutral while keeping the existing blue accent. */
-    {RGB(190,193,198), RGB(207,210,214), RGB(30,33,38), RGB(79,84,92),
-     RGB(159,165,173), RGB(181,186,193), RGB(0,99,211), RGB(179,199,225),
-     RGB(163,168,176), RGB(192,196,201), RGB(119,124,131), RGB(204,207,212),
-     RGB(182,187,194), RGB(170,177,186), RGB(163,34,34)}
-};
-static const DashPalette *g_dashPalette = &g_dashPalettes[DASH_THEME_WHITE];
-#define CLR_WINDOW    (g_dashPalette->window)
-#define CLR_CARD      (g_dashPalette->card)
-#define CLR_TEXT      (g_dashPalette->text)
-#define CLR_SECONDARY (g_dashPalette->secondary)
-#define CLR_BORDER    (g_dashPalette->border)
-#define CLR_SEPARATOR (g_dashPalette->separator)
-#define CLR_ACCENT    (g_dashPalette->accent)
-#define CLR_HOVER     (g_dashPalette->hover)
-#define CLR_SHADOW    (g_dashPalette->shadow)
-#define CLR_SEARCH    (g_dashPalette->search)
-#define CLR_DISABLED  (g_dashPalette->disabled)
-#define CLR_ON_ACCENT RGB(255,255,255)
+/* The interface style covers the Dashboard, inline notice and folder dialogs. */
+#include "skin.h"
+static const UiSkin *g_skin = &g_uiSkins[UI_STYLE_SKY];
+#define CLR_WINDOW    (g_skin->window)
+#define CLR_CARD      (g_skin->card)
+#define CLR_TEXT      (g_skin->text)
+#define CLR_SECONDARY (g_skin->secondary)
+#define CLR_BORDER    (g_skin->border)
+#define CLR_SEPARATOR (g_skin->separator)
+#define CLR_ACCENT    (g_skin->accent)
+#define CLR_HOVER     (g_skin->hover)
+#define CLR_TINT      (g_skin->tint)
+#define CLR_SEARCH    (g_skin->field)
+#define CLR_DISABLED  (g_skin->disabled)
+#define CLR_ON_ACCENT (g_skin->onAccent)
+#define SKIN_POP      (g_skin->pop)
 
 static HWND g_hDash = NULL;
 static HWND g_hSearchEdit = NULL;
@@ -115,6 +72,7 @@ static int g_dockKeyCell = 0;
 static HWND g_dashOrigin;
 static BYTE g_dashPhysicalKeys[256];
 static int g_dashOpening, g_dashFocusAttempts;
+static HWINEVENTHOOK g_dashForegroundHook;
 static int Dash_TakeSearchFocus(void);
 
 static HFONT g_hSectionFont = NULL;
@@ -146,7 +104,6 @@ static HICON g_hDockIcons[MAX_DOCK_ITEMS];
 /* Only the UI thread touches windows/configuration and the displayed cache.
    One worker reads immutable path/size snapshots, including while hidden. */
 typedef struct {
-    int commandId;
     int isFolder;
     char iconSource[SC_PATH_CAP];
     char runPath[SC_PATH_CAP];
@@ -186,18 +143,11 @@ static int g_dragCurY = 0;
 static int g_dragStartX = 0;
 static int g_dragStartY = 0;
 
-static void Dash_FillHistory(const char *filter);
-static void Dash_FillMostUsed(void);
 static void Dash_RefreshDockPane(void);
 static void Dash_RequestIcons(void);
 static void Dash_AddDockItem(HWND hParent);
 static void Dash_Layout(HWND hWnd);
 static void Dash_ResizeForDock(HWND hWnd, const RECT *suggested);
-static void Dash_UpdateDockNavigation(void);
-static void Dash_SetDockView(int folder, int page);
-static void Dash_ShowAddMenu(HWND hParent, POINT point);
-static void Dash_RenameFolder(HWND hParent, int index);
-static void Dash_HideSearchNotice(void);
 static LRESULT CALLBACK Dash_ButtonHoverProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
                                             UINT_PTR id, DWORD_PTR data);
 
@@ -207,28 +157,13 @@ static int DS(int value)
 }
 
 #include "dashboard_draw.h"
+#include "skin_menu.h"
 
 static UINT Dash_GetWindowDpi(HWND hWnd)
 {
-    typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    GetDpiForWindowFn fn = user32 ?
-        (GetDpiForWindowFn)(void*)GetProcAddress(user32, "GetDpiForWindow") : NULL;
-    if (fn) {
-        UINT dpi = fn(hWnd);
-        if (dpi >= 96 && dpi <= 768) return dpi;
-    }
+    UINT dpi = GetDpiForWindow(hWnd);
+    if (dpi >= 96 && dpi <= 768) return dpi;
     return g_dpiScale >= 96 ? (UINT)g_dpiScale : 96;
-}
-
-static HANDLE Dash_SetThreadDpiContext(HANDLE context)
-{
-    typedef HANDLE (WINAPI *SetThreadDpiAwarenessContextFn)(HANDLE);
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    SetThreadDpiAwarenessContextFn fn = user32 ?
-        (SetThreadDpiAwarenessContextFn)(void*)
-        GetProcAddress(user32, "SetThreadDpiAwarenessContext") : NULL;
-    return fn ? fn(context) : NULL;
 }
 
 static int CALLBACK Dash_FontEnumProc(const LOGFONTW *lf, const TEXTMETRICW *tm,
@@ -281,10 +216,10 @@ static void Dash_DeleteFonts(void)
 static void Dash_CreateFonts(void)
 {
     Dash_DeleteFonts();
-    g_hSectionFont = Dash_CreateFont(11, FW_SEMIBOLD);
-    g_hBodyFont = Dash_CreateFont(11, FW_NORMAL);
-    g_hSearchFont = Dash_CreateFont(12, FW_NORMAL);
-    g_hSmallFont = Dash_CreateFont(9, FW_NORMAL);
+    g_hSectionFont = Dash_CreateFont(11, g_skin->titleWeight);
+    g_hBodyFont = Dash_CreateFont(11, g_skin->bodyWeight);
+    g_hSearchFont = Dash_CreateFont(12, g_skin->searchWeight);
+    g_hSmallFont = Dash_CreateFont(9, g_skin->smallWeight);
 
     if (g_hSearchEdit) SendMessageW(g_hSearchEdit, WM_SETFONT, (WPARAM)g_hSearchFont, FALSE);
     if (g_hHistList) SendMessageW(g_hHistList, WM_SETFONT, (WPARAM)g_hBodyFont, FALSE);
@@ -294,79 +229,93 @@ static void Dash_CreateFonts(void)
         if (nav[i]) SendMessageW(nav[i], WM_SETFONT, (WPARAM)g_hSmallFont, FALSE);
 }
 
-static void Dash_RoundFill(HDC hdc, const RECT *rc, int radius, COLORREF color)
-{
-    if (Dash_RoundAA(hdc, rc, radius, 0, color)) return;
-    HBRUSH brush = CreateSolidBrush(color);
-    HPEN pen = CreatePen(PS_SOLID, 1, color);
-    HBRUSH oldBrush = SelectObject(hdc, brush);
-    HPEN oldPen = SelectObject(hdc, pen);
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
-    SelectObject(hdc, oldPen);
-    SelectObject(hdc, oldBrush);
-    DeleteObject(pen);
-    DeleteObject(brush);
-}
-
-static void Dash_DrawCard(HDC hdc, const RECT *rc)
-{
-    RECT shadow = *rc;
-    OffsetRect(&shadow, 0, DS(2));
-    Dash_RoundFill(hdc, &shadow, DS(16), CLR_SHADOW);
-    Dash_RoundFill(hdc, rc, DS(16), CLR_CARD);
-
-    if (Dash_RoundAA(hdc, rc, DS(16), 1, CLR_BORDER)) return;
-    HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-    HPEN oldPen = SelectObject(hdc, pen);
-    HBRUSH oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, DS(16), DS(16));
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
-}
-
-static void Dash_RoundStroke(HDC hdc, const RECT *rc, int radius, int width, COLORREF color)
-{
-    if (Dash_RoundAA(hdc, rc, radius, width, color)) return;
-    HPEN pen = CreatePen(PS_SOLID, width, color);
-    HPEN oldPen = SelectObject(hdc, pen);
-    HBRUSH oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
-}
-
 static void Dash_RoundOutline(HDC hdc, const RECT *rc, int radius, COLORREF color)
 {
-    Dash_RoundStroke(hdc, rc, radius, 1, color);
+    Skin_RoundStroke(hdc, rc, radius, 1, color);
+}
+
+/* Cards: Sky draws a hairline outline; Pop adds an ink outline and a hard
+   shadow. A header strip, when given, fills the card's top band. */
+static void Dash_DrawCard(HDC hdc, const RECT *rc, COLORREF strip, int stripHeight)
+{
+    int diameter = DS(g_skin->cardRadius * 2);
+    if (g_skin->cardShadow) {
+        RECT shadow = *rc;
+        OffsetRect(&shadow, DS(g_skin->cardShadow), DS(g_skin->cardShadow));
+        Skin_RoundFill(hdc, &shadow, diameter, g_skin->shadow);
+    }
+    Skin_RoundFill(hdc, rc, diameter, CLR_CARD);
+    if (stripHeight > 0) {
+        RECT band = {rc->left, rc->top, rc->right, rc->top + stripHeight + diameter / 2};
+        Skin_RoundFill(hdc, &band, diameter, strip);
+        Skin_ColorRect(hdc, (RECT){rc->left, rc->top + stripHeight, rc->right,
+                                   rc->top + stripHeight + diameter / 2}, CLR_CARD);
+        Skin_ColorRect(hdc, (RECT){rc->left, rc->top + stripHeight - DS(g_skin->cardBorder),
+                                   rc->right, rc->top + stripHeight}, CLR_BORDER);
+    }
+    if (g_skin->cardBorder)
+        Skin_RoundStroke(hdc, rc, diameter, DS(g_skin->cardBorder), CLR_BORDER);
+}
+
+/* Pop boxes: hard shadow, fill and ink outline; Sky: fill and hairline. */
+static void Dash_DrawBox(HDC hdc, const RECT *rc, int diameter, COLORREF fill, int shadow)
+{
+    if (shadow) {
+        RECT under = *rc;
+        OffsetRect(&under, shadow, shadow);
+        Skin_RoundFill(hdc, &under, diameter, g_skin->shadow);
+    }
+    Skin_RoundFill(hdc, rc, diameter, fill);
+    Skin_RoundStroke(hdc, rc, diameter, DS(g_skin->controlLine), g_skin->controlBorder);
 }
 
 /* Small vector arrows stay crisp at the current monitor's DPI. */
 static void Dash_DrawChevron(HDC hdc, int x, int y, int direction, COLORREF color)
 {
-    if (!direction) {
-        Dash_LineAA(hdc, x - DS(3), y - DS(1), x, y + DS(2), DS(1), color);
-        Dash_LineAA(hdc, x, y + DS(2), x + DS(3), y - DS(1), DS(1), color);
-    } else {
-        Dash_LineAA(hdc, x - direction * DS(2), y - DS(4), x + direction * DS(2), y, DS(1), color);
-        Dash_LineAA(hdc, x + direction * DS(2), y, x - direction * DS(2), y + DS(4), DS(1), color);
-    }
+    int width = SKIN_POP ? DS(2) : DS(1);
+    Skin_LineAA(hdc, x - direction * DS(2), y - DS(4), x + direction * DS(2), y, width, color);
+    Skin_LineAA(hdc, x + direction * DS(2), y, x - direction * DS(2), y + DS(4), width, color);
+}
+
+/* Shortcut navigation sits on the Pop header strip; everything else on a card. */
+static COLORREF Dash_ControlSurface(HWND control)
+{
+    int id = GetDlgCtrlID(control);
+    if (SKIN_POP && GetParent(control) == g_hDash && id >= DID_DOCK_BACK && id <= DID_DOCK_PAGE)
+        return g_skin->stripDock;
+    return CLR_CARD;
 }
 
 static void Dash_DrawButton(const DRAWITEMSTRUCT *draw, int primary, int chevron)
 {
     int disabled = (draw->itemState & ODS_DISABLED) != 0;
+    int pressed = !disabled && (draw->itemState & ODS_SELECTED);
     int hot = !disabled && GetPropW(draw->hwndItem, L"SC_ButtonHot") != NULL;
     RECT rect = draw->rcItem;
-    FillRect(draw->hDC, &rect, g_hCardBrush);
-    InflateRect(&rect, -DS(1), -DS(1));
-    COLORREF color = primary ? CLR_ACCENT : CLR_SEARCH;
-    if (disabled) color = g_dashPalette->buttonDisabled;
-    else if (draw->itemState & ODS_SELECTED) color = primary ? RGB(0,100,220) : g_dashPalette->buttonPressed;
-    else if (hot) color = primary ? RGB(0,112,242) : g_dashPalette->buttonHot;
-    Dash_RoundFill(draw->hDC, &rect, DS(10), color);
-    if (!primary) Dash_RoundOutline(draw->hDC, &rect, DS(10), disabled ? CLR_SEPARATOR : CLR_BORDER);
+    Skin_ColorRect(draw->hDC, rect, Dash_ControlSurface(draw->hwndItem));
+    int diameter = DS(g_skin->controlRadius * 2);
+    int shadow = DS(g_skin->controlShadow);
+    if (shadow) {
+        /* Pop buttons rest on a hard shadow and sink into it when pressed. */
+        rect.right -= shadow;
+        rect.bottom -= shadow;
+        if (pressed) OffsetRect(&rect, shadow, shadow);
+        else if (!disabled) {
+            RECT under = rect;
+            OffsetRect(&under, shadow, shadow);
+            Skin_RoundFill(draw->hDC, &under, diameter, g_skin->shadow);
+        }
+    } else {
+        InflateRect(&rect, -DS(1), -DS(1));
+    }
+    COLORREF color = primary ? CLR_ACCENT : g_skin->buttonFace;
+    if (disabled) color = g_skin->buttonDisabled;
+    else if (pressed) color = primary ? g_skin->accentPressed : g_skin->buttonPressed;
+    else if (hot) color = primary ? g_skin->accentHot : g_skin->buttonHot;
+    Skin_RoundFill(draw->hDC, &rect, diameter, color);
+    if (SKIN_POP || !primary)
+        Skin_RoundStroke(draw->hDC, &rect, diameter, DS(g_skin->controlLine),
+                         disabled ? g_skin->buttonDisabledEdge : g_skin->controlBorder);
     wchar_t text[32];
     GetWindowTextW(draw->hwndItem, text, 32);
     SetBkMode(draw->hDC, TRANSPARENT);
@@ -387,7 +336,8 @@ static void Dash_DrawButton(const DRAWITEMSTRUCT *draw, int primary, int chevron
     SelectObject(draw->hDC, oldFont);
     if ((draw->itemState & ODS_FOCUS) && !(draw->itemState & ODS_NOFOCUSRECT)) {
         InflateRect(&rect, -DS(3), -DS(3));
-        Dash_RoundOutline(draw->hDC, &rect, DS(6), primary ? CLR_ON_ACCENT : CLR_ACCENT);
+        Dash_RoundOutline(draw->hDC, &rect, diameter - DS(6),
+                          SKIN_POP ? CLR_TEXT : primary ? CLR_ON_ACCENT : CLR_ACCENT);
     }
 }
 
@@ -400,7 +350,7 @@ static void Dash_UpdateWindowShape(HWND hWnd)
     int width = client.right - client.left;
     int height = client.bottom - client.top;
     if (width > 0 && height > 0) {
-        int diameter = DS(28);
+        int diameter = DS(g_skin->windowRadius * 2);
         HRGN region = NULL;
         if (!Dash_SetSmoothFrame(hWnd, width, height, diameter / 2))
             region = CreateRoundRectRgn(0, 0, width + 1, height + 1,
@@ -411,19 +361,8 @@ static void Dash_UpdateWindowShape(HWND hWnd)
         }
     }
 
-    typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, const void*, DWORD);
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm) {
-        DwmSetWindowAttributeFn fn =
-            (DwmSetWindowAttributeFn)(void*)GetProcAddress(dwm, "DwmSetWindowAttribute");
-        if (fn) {
-            const DWORD DWMWA_WINDOW_CORNER_PREFERENCE_SC = 33;
-            const int DWMWCP_ROUND_SC = 2;
-            int pref = DWMWCP_ROUND_SC;
-            fn(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE_SC, &pref, sizeof(pref));
-        }
-        FreeLibrary(dwm);
-    }
+    DWM_WINDOW_CORNER_PREFERENCE pref = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
 }
 
 static void Dash_ApplyWindowOpacity(HWND hWnd)
@@ -443,15 +382,16 @@ void Dashboard_ApplyOpacity(void)
     }
 }
 
+/* Applies the configured interface style. Sky and Pop differ in fonts,
+   corner radius, grid pitch and icon size, so a change rebuilds those while
+   the search text, open folder/page and pending selection stay intact. */
 void Dashboard_ApplyTheme(void)
 {
-    int theme = g_cfg.dashboardTheme;
-    if (theme < 0 || theme >= DASH_THEME_COUNT) theme = DASH_THEME_WHITE;
-    const DashPalette *palette = &g_dashPalettes[theme];
-    if (g_dashPalette == palette) return;
+    const UiSkin *skin = Skin_Get(g_cfg.uiStyle);
+    if (g_skin == skin) return;
     if (g_hDash) {
-        HBRUSH windowBrush = CreateSolidBrush(palette->window);
-        HBRUSH cardBrush = CreateSolidBrush(palette->card);
+        HBRUSH windowBrush = CreateSolidBrush(skin->window);
+        HBRUSH cardBrush = CreateSolidBrush(skin->card);
         if (!windowBrush || !cardBrush) {
             if (windowBrush) DeleteObject(windowBrush);
             if (cardBrush) DeleteObject(cardBrush);
@@ -462,48 +402,24 @@ void Dashboard_ApplyTheme(void)
         g_hWindowBrush = windowBrush;
         g_hCardBrush = cardBrush;
     }
-    g_dashPalette = palette;
+    g_skin = skin;
     if (g_hDash) {
-        /* Preserve search, navigation and icon caches; only repaint surfaces. */
+        Dash_CreateFonts();
+        Dash_ResizeForDock(g_hDash, NULL);
+        Dash_UpdateWindowShape(g_hDash);
+        Dash_Layout(g_hDash);
+        Dash_RequestIcons();
         RedrawWindow(g_hDash, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         HWND popup = GetWindow(g_hDash, GW_ENABLEDPOPUP);
-        if (popup && popup != g_hDash)
+        if (popup && popup != g_hDash) {
+            if (GetPropW(popup, L"SC_SmoothFrame")) Dash_UpdateWindowShape(popup);
             RedrawWindow(popup, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
     }
 }
 
-static HRESULT Dash_GetJumboIcon(const wchar_t *path, HICON *icon)
-{
-    static HMODULE shell = NULL;
-    static HRESULT (WINAPI *getImageList)(int, REFIID, void**) = NULL;
-    static const GUID IID_IIL =
-        {0x46eb5926,0x582e,0x4017,{0x9f,0xdf,0xe8,0x99,0x8d,0xaa,0x09,0x50}};
-
-    if (!shell) {
-        shell = GetModuleHandleW(L"shell32.dll");
-        if (shell) getImageList =
-            (HRESULT (WINAPI*)(int,REFIID,void**))(void*)
-            GetProcAddress(shell, "SHGetImageList");
-    }
-    if (!getImageList) return E_FAIL;
-
-    IImageList *list = NULL;
-    HRESULT hr = getImageList(SHIL_JUMBO, &IID_IIL, (void**)&list);
-    if (FAILED(hr) || !list) return E_FAIL;
-
-    SHFILEINFOW info = {0};
-    if (!SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_SYSICONINDEX)) {
-        list->lpVtbl->Release(list);
-        return E_FAIL;
-    }
-    hr = list->lpVtbl->GetIcon(list, info.iIcon, ILD_TRANSPARENT, icon);
-    list->lpVtbl->Release(list);
-    return hr;
-}
-
-/* Request the icon at the physical size used by the current Dock.  This lets
-   Windows choose a 32/48/64/256px resource that is actually close to what we
-   draw, instead of always shrinking a 256px Shell canvas. */
+/* Request the icon at the physical size the Dock draws, so Windows picks the
+   32/48/64/256px resource closest to it. */
 static HICON Dash_ExtractIconForDock(const wchar_t *path, int iconSize)
 {
     if (!path || !path[0]) return NULL;
@@ -532,12 +448,7 @@ static HICON Dash_GetIconFromPath(const wchar_t *path, int iconSize)
     if (icon) return icon;
 
     /* Shell handles shortcut IconLocation, folders and file associations. */
-    icon = Dash_GetShellLargeIcon(path);
-    if (icon) return icon;
-
-    /* Keep the high-resolution Shell cache as a final fallback. */
-    if (SUCCEEDED(Dash_GetJumboIcon(path, &icon)) && icon) return icon;
-    return NULL;
+    return Dash_GetShellLargeIcon(path);
 }
 
 static HICON Dash_GetIconFromUtf8Path(const char *utf8Path, int iconSize)
@@ -562,13 +473,6 @@ static Command *Dash_FindCommand(int cmdId)
 static int Dash_CommandIdByName(const char *name)
 {
     if (!name || !name[0]) return CMDID_NONE;
-    if (lstrcmpiA(name, "sc") == 0 || lstrcmpiA(name, "settings") == 0)
-        return CMDID_SETTINGS;
-    if (lstrcmpiA(name, "cmd") == 0) return CMDID_CMDPROMPT;
-    if (lstrcmpiA(name, "powershell") == 0 || lstrcmpiA(name, "ps") == 0)
-        return CMDID_POWERSHELL;
-    if (lstrcmpiA(name, "dashboard") == 0 || lstrcmpiA(name, "db") == 0)
-        return CMDID_DASHBOARD;
     for (int i = 0; i < g_cfg.commandCount; i++)
         if (lstrcmpiA(name, g_cfg.commands[i].name) == 0)
             return g_cfg.commands[i].id;
@@ -659,6 +563,35 @@ static DWORD WINAPI Dash_IconWorker(void *unused)
     return 0;
 }
 
+/* Custom icons inside the program folder are stored relative to it (for
+   example icons\ChatGPT.ico), so moving or copying the folder keeps them.
+   Drive, UNC and %VARIABLE% paths are used as written. */
+static void Dash_IconSourcePath(const char *stored, char *resolved, size_t capacity)
+{
+    wchar_t path[SC_PATH_CAP], full[SC_PATH_CAP];
+    int relative = stored[0] && g_exeDir[0] && SC_WideFromUtf8(path, SC_PATH_CAP, stored) &&
+                   path[0] != L'\\' && path[0] != L'/' && path[0] != L'%' && path[1] != L':';
+    if (!relative || swprintf(full, SC_PATH_CAP, L"%ls\\%ls", g_exeDir, path) < 0 ||
+        !SC_Utf8FromWide(resolved, capacity, full))
+        SC_CopyUtf8(resolved, capacity, stored);
+}
+
+/* The part of a chosen file path to store: relative inside the program folder. */
+static const wchar_t *Dash_IconPathForStorage(const wchar_t *chosen)
+{
+    size_t base = wcslen(g_exeDir);
+    if (base && wcslen(chosen) > base + 1 && chosen[base] == L'\\' &&
+        CompareStringOrdinal(chosen, (int)base, g_exeDir, (int)base, TRUE) == CSTR_EQUAL)
+        return chosen + base + 1;
+    return chosen;
+}
+
+/* Icons are extracted at the drawn size; Pop draws them on smaller plates. */
+static int Dash_IconSize(void)
+{
+    return DS(g_skin->icon);
+}
+
 static void Dash_RequestIcons(void)
 {
     DashIconRequest *request = calloc(1, sizeof(*request));
@@ -666,12 +599,11 @@ static void Dash_RequestIcons(void)
     request->count = g_cfg.dockCount;
     if (request->count < 0) request->count = 0;
     if (request->count > MAX_DOCK_ITEMS) request->count = MAX_DOCK_ITEMS;
-    request->size = DS(g_cfg.dashboardCompact ? 32 : 42);
+    request->size = Dash_IconSize();
     for (int i = 0; i < request->count; i++) {
         Command *command = Dash_FindCommand(g_cfg.dockItems[i].commandId);
-        request->sources[i].commandId = g_cfg.dockItems[i].commandId;
         request->sources[i].isFolder = g_cfg.dockItems[i].folderId > 0;
-        SC_CopyUtf8(request->sources[i].iconSource, SC_PATH_CAP, g_cfg.dockItems[i].iconSource);
+        Dash_IconSourcePath(g_cfg.dockItems[i].iconSource, request->sources[i].iconSource, SC_PATH_CAP);
         if (command && command->type == CMD_RUN)
             SC_CopyUtf8(request->sources[i].runPath, SC_PATH_CAP, command->runPath);
     }
@@ -951,7 +883,8 @@ static int Dash_ValidateDockConfig(void)
 
 static int Dash_DesiredHeight(void)
 {
-    return DS(g_cfg.dashboardCompact ? 288 + 64 * 3 : 322 + 76 * DASH_MAX_ROWS);
+    int header = SKIN_POP ? 4 : 0; /* the dock header strip sits a little lower */
+    return DS(322 + g_skin->tileStep * DASH_MAX_ROWS + header);
 }
 
 static void Dash_ClampRectToMonitor(RECT *rect, HMONITOR monitor)
@@ -1021,7 +954,7 @@ static void Dash_Layout(HWND hWnd)
        changing their own internal breathing room. */
     int pad = DS(10);
     int gap = DS(12);
-    int topH = DS(g_cfg.dashboardCompact ? 188 : 222);
+    int topH = DS(222);
     int topY = pad;
     int available = width - 2 * pad - gap;
     int leftW = available * 63 / 100;
@@ -1033,21 +966,23 @@ static void Dash_Layout(HWND hWnd)
             width - pad, height - pad);
     int navWidth = DS(156) + DS(72);
     int navX = (g_rcDockCard.left + g_rcDockCard.right - navWidth) / 2;
+    /* Pop centres the header row on its strip; Sky keeps a hairline below it. */
+    int navY = g_rcDockCard.top + DS(SKIN_POP ? 10 : 12);
     SetRect(&g_rcDockTitle, g_rcDockCard.left + DS(16),
-            g_rcDockCard.top + DS(10), navX - DS(12),
-            g_rcDockCard.top + DS(42));
+            g_rcDockCard.top + DS(SKIN_POP ? 7 : 10), navX - DS(12),
+            g_rcDockCard.top + DS(SKIN_POP ? 41 : 42));
     if (g_dockFolder) g_rcDockTitle.left += DS(65);
     SetWindowPos(g_hDockBack, NULL, g_rcDockCard.left + DS(16),
-        g_rcDockCard.top + DS(12), DS(60), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
+        navY, DS(60), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_hDockAdd, NULL, g_rcDockCard.right - DS(90),
-        g_rcDockCard.top + DS(12), DS(74), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
+        navY, DS(74), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
 
     int searchX = g_rcSearchCard.left + DS(16);
     int searchY = g_rcSearchCard.top + DS(14);
     int searchW = g_rcSearchCard.right - g_rcSearchCard.left - DS(32);
     int searchH = DS(42);
     int histY = searchY + searchH + DS(10);
-    int histH = DS(34) * (g_cfg.dashboardCompact ? 3 : DASH_VISIBLE_HISTORY);
+    int histH = DS(34) * DASH_VISIBLE_HISTORY;
 
     SetWindowPos(g_hSearchEdit, NULL, searchX, searchY, searchW, searchH,
                  SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1057,19 +992,18 @@ static void Dash_Layout(HWND hWnd)
                  searchW - DS(6), DS(32), SWP_NOACTIVATE);
 
     int mostX = g_rcMostCard.left + DS(16);
-    int mostY = g_rcMostCard.top + DS(44);
+    int mostY = g_rcMostCard.top + DS(SKIN_POP ? 42 : 44);
     SetWindowPos(g_hMostList, NULL, mostX, mostY,
         g_rcMostCard.right - g_rcMostCard.left - DS(32),
         g_rcMostCard.bottom - DS(14) - mostY,
         SWP_NOZORDER | SWP_NOACTIVATE);
 
     int paneX = g_rcDockCard.left + DS(16);
-    int paneY = g_rcDockCard.top + DS(52);
+    int paneY = g_rcDockCard.top + DS(SKIN_POP ? 56 : 52);
     int paneW = g_rcDockCard.right - g_rcDockCard.left - DS(32);
     int paneH = g_rcDockCard.bottom - DS(16) - paneY;
     SetWindowPos(g_hDockPane, NULL, paneX, paneY, paneW, paneH,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    int navY = g_rcDockCard.top + DS(12);
     SetWindowPos(g_hDockPrev, NULL, navX, navY, DS(72), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_hDockPage, NULL, navX + DS(80), navY, DS(68), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
     SetWindowPos(g_hDockNext, NULL, navX + DS(156), navY, DS(72), DS(28), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1079,7 +1013,7 @@ static void Dash_Layout(HWND hWnd)
     if (g_dockColumns > DASH_COLS) g_dockColumns = DASH_COLS;
     g_dockTotalRows = (DOCK_PAGE_SIZE + g_dockColumns - 1) / g_dockColumns;
     g_dpStepX = paneW / g_dockColumns;
-    g_dpStepY = DS(g_cfg.dashboardCompact ? 64 : 76);
+    g_dpStepY = DS(g_skin->tileStep);
     g_dockRowsVisible = paneH / g_dpStepY;
     if (g_dockRowsVisible < 1) g_dockRowsVisible = 1;
     if (g_dockRowsVisible > g_dockTotalRows) g_dockRowsVisible = g_dockTotalRows;
@@ -1151,8 +1085,6 @@ static INT_PTR CALLBACK Dock_NameDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPAR
         name = (DockNameDialog*)lp;
         SetWindowLongPtrW(hDlg, DWLP_USER, lp);
         name->error = 0;
-        SetWindowTextW(hDlg, name->text[0] ? SC_Text(L"Rename folder", L"重命名文件夹") :
-                                           SC_Text(L"New folder", L"新建文件夹"));
         RECT owner, work;
         GetWindowRect(GetParent(hDlg), &owner);
         MONITORINFO monitor = {0};
@@ -1203,9 +1135,10 @@ static INT_PTR CALLBACK Dock_NameDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPAR
             InvalidateRect(hDlg, NULL, FALSE);
     }
     if (msg == WM_CTLCOLOREDIT) {
-        SetBkColor((HDC)wp, CLR_SEARCH);
+        COLORREF fill = SKIN_POP ? g_skin->fieldFocus : CLR_SEARCH;
+        SetBkColor((HDC)wp, fill);
         SetTextColor((HDC)wp, CLR_TEXT);
-        SetDCBrushColor((HDC)wp, CLR_SEARCH);
+        SetDCBrushColor((HDC)wp, fill);
         return (INT_PTR)GetStockObject(DC_BRUSH);
     }
     if (msg == WM_ERASEBKGND) return TRUE;
@@ -1219,7 +1152,9 @@ static INT_PTR CALLBACK Dock_NameDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPAR
         HBITMAP oldBitmap = SelectObject(mem, bitmap);
         FillRect(mem, &client, g_hCardBrush);
         RECT edge = client;
-        Dash_RoundOutline(mem, &edge, DS(24), CLR_BORDER);
+        if (g_skin->windowBorder)
+            Skin_RoundStroke(mem, &edge, DS(g_skin->windowRadius * 2),
+                             DS(g_skin->windowBorder), g_skin->windowEdge);
         SetBkMode(mem, TRANSPARENT);
         HFONT oldFont = SelectObject(mem, g_hSectionFont);
         SetTextColor(mem, CLR_TEXT);
@@ -1236,11 +1171,17 @@ static INT_PTR CALLBACK Dock_NameDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPAR
         text.top = DS(78); text.bottom = DS(102);
         DrawTextW(mem, SC_Text(L"Folder name", L"文件夹名称"), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         RECT field = Dock_NameFieldRect(hDlg);
-        Dash_RoundFill(mem, &field, DS(10), CLR_SEARCH);
-        Dash_RoundOutline(mem, &field, DS(10), GetFocus() == GetDlgItem(hDlg, 100) ? CLR_ACCENT : CLR_BORDER);
+        int focused = GetFocus() == GetDlgItem(hDlg, 100);
+        if (SKIN_POP) {
+            Dash_DrawBox(mem, &field, DS(g_skin->controlRadius * 2), g_skin->fieldFocus,
+                         focused ? DS(3) : 0);
+        } else {
+            Skin_RoundFill(mem, &field, DS(16), CLR_SEARCH);
+            Dash_RoundOutline(mem, &field, DS(16), focused ? CLR_ACCENT : CLR_BORDER);
+        }
         if (name && name->error) {
             SelectObject(mem, g_hSmallFont);
-            SetTextColor(mem, g_dashPalette->error);
+            SetTextColor(mem, g_skin->error);
             text.top = DS(146); text.bottom = DS(164);
             DrawTextW(mem, name->error == 1 ? SC_Text(L"Enter a folder name.", L"请输入文件夹名称。") :
                                              SC_Text(L"Use a shorter folder name.", L"请缩短文件夹名称。"),
@@ -1262,11 +1203,13 @@ static INT_PTR CALLBACK Dock_NameDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPAR
         else {
             FillRect(draw->hDC, &draw->rcItem, g_hCardBrush);
             if (GetPropW(draw->hwndItem, L"SC_ButtonHot"))
-                Dash_RoundFill(draw->hDC, &draw->rcItem, DS(8), CLR_SEARCH);
+                Skin_RoundFill(draw->hDC, &draw->rcItem, DS(8), SKIN_POP ? CLR_HOVER : CLR_SEARCH);
             int x = (draw->rcItem.left + draw->rcItem.right) / 2;
             int y = (draw->rcItem.top + draw->rcItem.bottom) / 2;
-            Dash_LineAA(draw->hDC, x - DS(4), y - DS(4), x + DS(4), y + DS(4), DS(1), CLR_SECONDARY);
-            Dash_LineAA(draw->hDC, x + DS(4), y - DS(4), x - DS(4), y + DS(4), DS(1), CLR_SECONDARY);
+            int width = SKIN_POP ? DS(2) : DS(1);
+            COLORREF ink = SKIN_POP ? CLR_TEXT : CLR_SECONDARY;
+            Skin_LineAA(draw->hDC, x - DS(4), y - DS(4), x + DS(4), y + DS(4), width, ink);
+            Skin_LineAA(draw->hDC, x + DS(4), y - DS(4), x - DS(4), y + DS(4), width, ink);
         }
         return TRUE;
     }
@@ -1319,10 +1262,10 @@ static int Dock_PromptName(HWND hParent, DockNameDialog *name)
     return result == IDOK;
 }
 
-static int Dash_TrackMenu(HMENU menu, UINT flags, POINT point, HWND parent)
+static int Dash_TrackMenu(HMENU menu, POINT point, HWND parent)
 {
     g_dockDialog++;
-    int selected = (int)TrackPopupMenu(menu, flags, point.x, point.y, 0, parent, NULL);
+    int selected = SkinMenu_Track(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, parent, g_skin, (int)g_dashDpi);
     g_dockDialog--;
     return selected;
 }
@@ -1347,7 +1290,7 @@ static void Dash_ShowAddMenu(HWND hParent, POINT point)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (Dock_CanDeletePage(g_dockFolder, g_dockPage) ? 0 : MF_GRAYED),
                 4, SC_Text(L"Delete current page", L"删除当前页面"));
-    int selected = Dash_TrackMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point, hParent);
+    int selected = Dash_TrackMenu(menu, point, hParent);
     DestroyMenu(menu);
     if (selected == 1) Dash_AddDockItem(hParent);
     if (selected == 2) {
@@ -1388,53 +1331,114 @@ static void Dash_ShowAddMenu(HWND hParent, POINT point)
     if (Dashboard_IsVisible()) SetFocus(g_hSearchEdit);
 }
 
-static int FuzzyScore(const char *filter, const char *target)
-{
-    wchar_t wideFilter[512], wideTarget[SC_NAME_CAP];
-    if (!SC_WideFromUtf8(wideFilter, 512, filter) || !SC_WideFromUtf8(wideTarget, SC_NAME_CAP, target)) return -1;
-    const wchar_t *f = wideFilter;
-    const wchar_t *t = wideTarget;
-    int lastPos = -1;
-    while (*f && *t) {
-        if (CompareStringOrdinal(f, 1, t, 1, TRUE) == CSTR_EQUAL) {
-            lastPos = (int)(t - wideTarget);
-            f++;
-        }
-        t++;
-    }
-    return *f ? -1 : lastPos;
-}
+/* Ranked search. A command matches by its displayed name and, when the name
+   contains Chinese, by its full pinyin and initials: "wx" or "weixin" finds
+   微信. The search box itself still accepts only letters and digits. */
+enum { MATCH_NONE, MATCH_SUBSEQUENCE, MATCH_SUBSTRING, MATCH_WORD, MATCH_PREFIX, MATCH_EXACT };
 
 typedef struct {
     wchar_t name[SC_NAME_CAP];
-    int score;
+    int tier;     /* MATCH_*; a better kind of match ranks first */
+    int uses;     /* recorded launches; frequent commands rank first */
+    int position; /* first matched character; earlier ranks first */
+    int spread;   /* characters covered by the match; tighter ranks first */
     int cmdId;
 } MatchEntry;
+
+static int Match_Equal(const wchar_t *a, const wchar_t *b, int length)
+{
+    return CompareStringOrdinal(a, length, b, length, TRUE) == CSTR_EQUAL;
+}
+
+static int Match_WordStart(const wchar_t *text, int index)
+{
+    if (index <= 0) return 1;
+    wchar_t previous = text[index - 1], current = text[index];
+    if (!iswalnum(previous)) return 1;                      /* "Task Manager", "Alt+Tab" */
+    if (iswlower(previous) && iswupper(current)) return 1;  /* "NetEase|Music" */
+    return !iswdigit(previous) != !iswdigit(current);       /* "7|Zip", "test|1" */
+}
+
+static int Match_Text(const wchar_t *filter, int filterLength, const wchar_t *text,
+                      int *position, int *spread)
+{
+    int length = (int)wcslen(text);
+    if (filterLength <= 0 || filterLength > length) return MATCH_NONE;
+    *position = 0;
+    *spread = filterLength;
+    if (Match_Equal(text, filter, filterLength))
+        return length == filterLength ? MATCH_EXACT : MATCH_PREFIX;
+    int substring = -1;
+    for (int i = 1; i + filterLength <= length; i++) {
+        if (!Match_Equal(text + i, filter, filterLength)) continue;
+        if (Match_WordStart(text, i)) { *position = i; return MATCH_WORD; }
+        if (substring < 0) substring = i;
+    }
+    if (substring >= 0) { *position = substring; return MATCH_SUBSTRING; }
+    int first = -1, last = -1, matched = 0;
+    for (int i = 0; i < length && matched < filterLength; i++) {
+        if (!Match_Equal(text + i, filter + matched, 1)) continue;
+        if (first < 0) first = i;
+        last = i;
+        matched++;
+    }
+    if (matched < filterLength) return MATCH_NONE;
+    *position = first;
+    *spread = last - first + 1;
+    return MATCH_SUBSEQUENCE;
+}
+
+static int Match_Uses(int cmdId)
+{
+    if (cmdId <= 0) return 0;
+    for (int i = 0; i < MAX_COMMANDS; i++)
+        if (g_cfg.usage[i].cmdId == cmdId) return g_cfg.usage[i].useCount;
+    return 0;
+}
 
 static int MatchCmp(const void *a, const void *b)
 {
     const MatchEntry *ma = a;
     const MatchEntry *mb = b;
-    if (ma->score != mb->score) return ma->score - mb->score;
+    if (ma->tier != mb->tier) return mb->tier - ma->tier;
+    if (ma->uses != mb->uses) return mb->uses > ma->uses ? 1 : -1;
+    if (ma->position != mb->position) return ma->position - mb->position;
+    if (ma->spread != mb->spread) return ma->spread - mb->spread;
+    size_t la = wcslen(ma->name), lb = wcslen(mb->name);
+    if (la != lb) return la < lb ? -1 : 1;
     return lstrcmpiW(ma->name, mb->name);
 }
 
 static void MatchAdd(MatchEntry *matches, int *count, const char *name,
-                     int cmdId, const char *filter)
+                     int cmdId, const wchar_t *filter, int filterLength)
 {
     if (*count >= DASH_MAX_MATCHES) return;
-    int score = FuzzyScore(filter, name);
-    if (score < 0) return;
-
-    wchar_t wide[SC_NAME_CAP];
-    SC_WideFromUtf8(wide, SC_NAME_CAP, name);
-    for (int i = 0; i < *count; i++) {
-        if (lstrcmpiW(matches[i].name, wide) == 0) return;
+    MatchEntry entry = {0};
+    if (!SC_WideFromUtf8(entry.name, SC_NAME_CAP, name) || !entry.name[0]) return;
+    for (int i = 0; i < *count; i++)
+        if (CompareStringOrdinal(matches[i].name, -1, entry.name, -1, TRUE) == CSTR_EQUAL) return;
+    entry.tier = Match_Text(filter, filterLength, entry.name, &entry.position, &entry.spread);
+    int ascii = 1;
+    for (const wchar_t *p = entry.name; *p && ascii; p++) ascii = *p < 0x80;
+    if (!ascii) {
+        SC_PinyinKey key;
+        SC_PinyinBuild(&key, entry.name);
+        const wchar_t *keys[] = {key.full, key.initials};
+        for (int k = 0; k < 2; k++) {
+            int position = 0, spread = 0;
+            int tier = Match_Text(filter, filterLength, keys[k], &position, &spread);
+            if (tier > entry.tier || (tier && tier == entry.tier &&
+                (position < entry.position || (position == entry.position && spread < entry.spread)))) {
+                entry.tier = tier;
+                entry.position = position;
+                entry.spread = spread;
+            }
+        }
     }
-    lstrcpynW(matches[*count].name, wide, SC_NAME_CAP);
-    matches[*count].score = score;
-    matches[*count].cmdId = cmdId;
-    (*count)++;
+    if (entry.tier == MATCH_NONE) return;
+    entry.uses = Match_Uses(cmdId);
+    entry.cmdId = cmdId;
+    matches[(*count)++] = entry;
 }
 
 static void DashHist_Add(const char *name)
@@ -1502,26 +1506,38 @@ void Dashboard_RecordUsage(int cmdId)
     for (int i = 0; i < MAX_COMMANDS; i++) {
         if (g_cfg.usage[i].cmdId == cmdId) {
             g_cfg.usage[i].useCount++;
-            SYSTEMTIME st;
-            GetLocalTime(&st);
-            snprintf(g_cfg.usage[i].lastUsed, 20,
-                "%04d-%02d-%02d %02d:%02d",
-                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
             return;
         }
     }
     for (int i = 0; i < MAX_COMMANDS; i++) {
         if (g_cfg.usage[i].cmdId == 0) {
-            SYSTEMTIME st;
-            GetLocalTime(&st);
             g_cfg.usage[i].cmdId = cmdId;
             g_cfg.usage[i].useCount = 1;
-            snprintf(g_cfg.usage[i].lastUsed, 20,
-                "%04d-%02d-%02d %02d:%02d",
-                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
             return;
         }
     }
+}
+
+/* Ranked matches for a UTF-8 filter: aliases, then configured commands. */
+static int Dash_Search(const char *filter, MatchEntry *matches)
+{
+    int count = 0;
+    wchar_t wideFilter[512];
+    if (!SC_WideFromUtf8(wideFilter, 512, filter)) wideFilter[0] = 0;
+    int filterLength = (int)wcslen(wideFilter);
+    const struct { const char *name; int id; } aliases[] = {
+        {"sc", CMDID_SETTINGS}, {"settings", CMDID_SETTINGS},
+        {"cmd", CMDID_CMDPROMPT}, {"powershell", CMDID_POWERSHELL},
+        {"ps", CMDID_POWERSHELL}, {"dashboard", CMDID_DASHBOARD},
+        {"db", CMDID_DASHBOARD}
+    };
+    for (int i = 0; i < (int)(sizeof(aliases)/sizeof(aliases[0])); i++)
+        MatchAdd(matches, &count, aliases[i].name, aliases[i].id, wideFilter, filterLength);
+    for (int i = 0; i < g_cfg.commandCount; i++)
+        MatchAdd(matches, &count, g_cfg.commands[i].name,
+                 g_cfg.commands[i].id, wideFilter, filterLength);
+    qsort(matches, count, sizeof(matches[0]), MatchCmp);
+    return count;
 }
 
 static void Dash_FillHistory(const char *filter)
@@ -1533,7 +1549,7 @@ static void Dash_FillHistory(const char *filter)
     if (!filter || !filter[0]) {
         for (int i = g_dashHistCount - 1; i >= 0; i--) {
             int cmdId = Dash_CommandIdByName(g_dashHist[i]);
-            if (cmdId == CMDID_NONE) continue; /* skip retired or removed commands */
+            if (cmdId == CMDID_NONE) continue; /* skip removed or renamed commands */
             wchar_t wide[SC_NAME_CAP];
             SC_WideFromUtf8(wide, SC_NAME_CAP, g_dashHist[i]);
             LRESULT row = SendMessageW(g_hHistList, LB_ADDSTRING, 0, (LPARAM)wide);
@@ -1542,20 +1558,7 @@ static void Dash_FillHistory(const char *filter)
         }
     } else {
         MatchEntry matches[DASH_MAX_MATCHES];
-        int count = 0;
-        const struct { const char *name; int id; } aliases[] = {
-            {"sc", CMDID_SETTINGS}, {"settings", CMDID_SETTINGS},
-            {"cmd", CMDID_CMDPROMPT}, {"powershell", CMDID_POWERSHELL},
-            {"ps", CMDID_POWERSHELL}, {"dashboard", CMDID_DASHBOARD},
-            {"db", CMDID_DASHBOARD}
-        };
-        for (int i = 0; i < (int)(sizeof(aliases)/sizeof(aliases[0])); i++)
-            MatchAdd(matches, &count, aliases[i].name, aliases[i].id, filter);
-        for (int i = 0; i < g_cfg.commandCount; i++) {
-            MatchAdd(matches, &count, g_cfg.commands[i].name,
-                     g_cfg.commands[i].id, filter);
-        }
-        qsort(matches, count, sizeof(matches[0]), MatchCmp);
+        int count = Dash_Search(filter, matches);
         for (int i = 0; i < count; i++) {
             LRESULT row = SendMessageW(g_hHistList, LB_ADDSTRING, 0,
                                        (LPARAM)matches[i].name);
@@ -1627,7 +1630,7 @@ static void Dash_ShowMissingCommand(void)
 static int Dash_CommandValid(int cmdId)
 {
     return cmdId > 0 ? Dash_FindCommand(cmdId) != NULL :
-        cmdId == CMDID_SETTINGS || cmdId == CMDID_TOGGLE ||
+        cmdId == CMDID_SETTINGS ||
         cmdId == CMDID_CMDPROMPT || cmdId == CMDID_POWERSHELL ||
         cmdId == CMDID_DASHBOARD;
 }
@@ -1668,7 +1671,11 @@ static void Dash_ActivateCommand(int cmdId, int ctrl)
         return;
     }
     Dashboard_Close();
-    Action_ExecuteCommand(cmdId);
+    /* Enter and Space usually arrive from the low-level keyboard hook. Opening
+       Settings or another window there can exceed the hook time limit, after
+       which Windows silently removes the hook. Launch once the callback ends. */
+    if (!g_hWnd || !PostMessageW(g_hWnd, WM_SC_DASHRUN, (WPARAM)(INT_PTR)cmdId, 0))
+        Action_ExecuteCommand(cmdId);
 }
 
 static void Dash_OpenPending(void)
@@ -1759,13 +1766,20 @@ static void DockPane_ChooseCustomIcon(HWND hParent, int idx)
     dialog.nMaxFile = SC_PATH_CAP;
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                    OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    /* Start in the program's own icons folder when it exists. */
+    wchar_t folder[SC_PATH_CAP];
+    if (swprintf(folder, SC_PATH_CAP, L"%ls\\icons", g_exeDir) >= 0) {
+        DWORD attributes = GetFileAttributesW(folder);
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            dialog.lpstrInitialDir = folder;
+    }
     g_dockDialog++;
     BOOL chosen = GetOpenFileNameW(&dialog);
     g_dockDialog--;
     if (!chosen) return;
 
     char source[SC_PATH_CAP];
-    if(!SC_Utf8FromWide(source,sizeof(source),path)){
+    if(!SC_Utf8FromWide(source,sizeof(source),Dash_IconPathForStorage(path))){
         SC_ReportError(SC_Text(L"Icon path is too long",L"图标路径过长"),ERROR_BUFFER_OVERFLOW);return;
     }
     SC_CopyUtf8(g_cfg.dockItems[idx].iconSource,sizeof(g_cfg.dockItems[idx].iconSource),source);
@@ -1785,23 +1799,35 @@ static void DockPane_DrawItem(HDC hdc, int idx, int x, int y,
                               int iconSize, int dragging)
 {
     if (idx < 0 || idx >= g_cfg.dockCount) return;
-    if (!dragging && idx == g_dpHoverIdx) {
-        RECT hover = {x, y, x + g_dpItemW, y + g_dpItemH};
-        Dash_RoundFill(hdc, &hover, DS(12), CLR_HOVER);
-    }
+    RECT cell = {x, y, x + g_dpItemW, y + g_dpItemH};
+    int diameter = DS(g_skin->tileRadius * 2);
     int pending = g_cfg.dockItems[idx].folderId ? -1 :
         Dash_PendingIndex(g_cfg.dockItems[idx].commandId);
     if (pending >= 0) {
-        RECT selected = {x, y, x + g_dpItemW, y + g_dpItemH};
-        Dash_RoundFill(hdc, &selected, DS(12), CLR_HOVER);
-        Dash_RoundStroke(hdc, &selected, DS(12), DS(2), CLR_ACCENT);
+        /* Queued for a multi-run: Sky tints with an accent ring, Pop fills yellow. */
+        Skin_RoundFill(hdc, &cell, diameter, SKIN_POP ? CLR_ACCENT : CLR_TINT);
+        Skin_RoundStroke(hdc, &cell, diameter, DS(2), SKIN_POP ? CLR_BORDER : CLR_ACCENT);
+    } else if (!dragging && idx == g_dpHoverIdx) {
+        Skin_RoundFill(hdc, &cell, diameter, CLR_HOVER);
     }
 
-    int iconX = x + (g_dpItemW - iconSize) / 2;
-    int textHeight = DS(18), gap = DS(5);
-    int inset = (g_dpItemH - iconSize - gap - textHeight) / 2;
+    /* Pop sets each icon on an outlined colour plate with a hard shadow. */
+    int plate = SKIN_POP ? DS(g_skin->plate) : 0;
+    int plateShadow = plate ? DS(g_skin->plateShadow) : 0;
+    int figure = plate ? plate + plateShadow : iconSize;
+    int textHeight = DS(18), gap = DS(plate ? 4 : 5);
+    int inset = (g_dpItemH - figure - gap - textHeight) / 2;
     if (inset < DS(3)) inset = DS(3);
-    int iconY = y + inset;
+    int figureX = x + (g_dpItemW - (plate ? plate : iconSize)) / 2;
+    int figureY = y + inset;
+    int iconX = figureX, iconY = figureY;
+    if (plate) {
+        RECT box = {figureX, figureY, figureX + plate, figureY + plate};
+        Dash_DrawBox(hdc, &box, DS(g_skin->plateRadius * 2),
+                     g_skin->plates[idx % 6], plateShadow);
+        iconX = figureX + (plate - iconSize) / 2;
+        iconY = figureY + (plate - iconSize) / 2;
+    }
     if (g_hDockIcons[idx])
         DrawIconEx(hdc, iconX, iconY, g_hDockIcons[idx],
                    iconSize, iconSize, 0, NULL, DI_NORMAL);
@@ -1811,7 +1837,7 @@ static void DockPane_DrawItem(HDC hdc, int idx, int x, int y,
         wchar_t name[SC_NAME_CAP];
         const char *label = g_cfg.dockItems[idx].folderId ? g_cfg.dockItems[idx].folderName : command->name;
         SC_WideFromUtf8(name, SC_NAME_CAP, label);
-        RECT textRc = {x + DS(5), iconY + iconSize + gap,
+        RECT textRc = {x + DS(5), figureY + figure + gap,
                        x + g_dpItemW - DS(5), y + g_dpItemH - DS(2)};
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, CLR_TEXT);
@@ -1823,10 +1849,11 @@ static void DockPane_DrawItem(HDC hdc, int idx, int x, int y,
     if (pending >= 0) {
         RECT badge = {x + g_dpItemW - DS(31), y + DS(4),
                       x + g_dpItemW - DS(4), y + DS(24)};
-        Dash_RoundFill(hdc, &badge, DS(10), CLR_ACCENT);
+        if (SKIN_POP) Dash_DrawBox(hdc, &badge, DS(20), CLR_CARD, 0);
+        else Skin_RoundFill(hdc, &badge, DS(20), CLR_ACCENT);
         wchar_t order[16];
         swprintf(order, 16, L"%d", pending + 1);
-        SetTextColor(hdc, CLR_ON_ACCENT);
+        SetTextColor(hdc, SKIN_POP ? CLR_TEXT : CLR_ON_ACCENT);
         HFONT oldFont = SelectObject(hdc, g_hSmallFont);
         DrawTextW(hdc, order, -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(hdc, oldFont);
@@ -1859,8 +1886,6 @@ static void Dash_DockWheel(int delta)
 static LRESULT CALLBACK DockPaneProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
-    case WM_GETDLGCODE:
-        return DLGC_WANTARROWS | DLGC_WANTCHARS;
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
         InvalidateRect(hWnd, NULL, FALSE);
@@ -1937,7 +1962,7 @@ static LRESULT CALLBACK DockPaneProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
         FillRect(mem, &client, g_hCardBrush);
         SetStretchBltMode(mem, HALFTONE);
         SetBrushOrgEx(mem, 0, 0, NULL);
-        int iconSize = DS(g_cfg.dashboardCompact ? 32 : 42);
+        int iconSize = Dash_IconSize();
 
         int visibleCount = 0;
         for (int i = 0; i < g_cfg.dockCount; i++) {
@@ -1952,7 +1977,8 @@ static LRESULT CALLBACK DockPaneProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             int row = POS_ROW(g_dockKeyCell);
             RECT focus = {DockPane_ColX(POS_COL(g_dockKeyCell)), DockPane_RowY(row),
                           DockPane_ColX(POS_COL(g_dockKeyCell)) + g_dpItemW, DockPane_RowY(row) + g_dpItemH};
-            Dash_RoundStroke(mem, &focus, DS(10), DS(2), CLR_ACCENT);
+            Skin_RoundStroke(mem, &focus, DS(g_skin->tileRadius * 2), DS(2),
+                             SKIN_POP ? CLR_BORDER : CLR_ACCENT);
         }
         if (!visibleCount && g_dragIdx < 0) {
             RECT hint = {DS(16), client.bottom / 2 - DS(28),
@@ -1978,8 +2004,9 @@ static LRESULT CALLBACK DockPaneProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
             RECT target = {DockPane_ColX(col), DockPane_RowY(row),
                            DockPane_ColX(col) + g_dpItemW,
                             DockPane_RowY(row) + g_dpItemH};
-            Dash_RoundFill(mem, &target, DS(12), CLR_HOVER);
-            Dash_RoundStroke(mem, &target, DS(12), DS(2), CLR_ACCENT);
+            Skin_RoundFill(mem, &target, DS(g_skin->tileRadius * 2), SKIN_POP ? CLR_HOVER : CLR_TINT);
+            Skin_RoundStroke(mem, &target, DS(g_skin->tileRadius * 2), DS(2),
+                             SKIN_POP ? CLR_BORDER : CLR_ACCENT);
 
             int x = g_dragCurX - g_dragOffX;
             int y = g_dragCurY - g_dragOffY;
@@ -2169,7 +2196,7 @@ static LRESULT CALLBACK DockPaneProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             AppendMenuW(menu, MF_POPUP, (UINT_PTR)move, SC_Text(L"Move to", L"移动到"));
-            int selected = Dash_TrackMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point, GetParent(hWnd));
+            int selected = Dash_TrackMenu(menu, point, GetParent(hWnd));
             DestroyMenu(menu);
             if (selected == 1) {
                 if (isFolder) Dock_DissolveFolder(idx);
@@ -2231,14 +2258,13 @@ static void SearchBox_SaveUndo(void)
     g_sbUndoCursor = g_sbCursor; g_sbUndoAnchor = g_sbAnchor; g_sbHasUndo = 1;
 }
 
-static int SearchBox_ReplaceSelection(const wchar_t *insert)
+static void SearchBox_ReplaceSelection(const wchar_t *insert)
 {
     int first = g_sbCursor < g_sbAnchor ? g_sbCursor : g_sbAnchor;
     int last = g_sbCursor > g_sbAnchor ? g_sbCursor : g_sbAnchor;
     size_t length = wcslen(insert), available = 510 - (g_sbLen - (last - first));
     if (length > available) length = available;
-    if (length && insert[length - 1] >= 0xD800 && insert[length - 1] <= 0xDBFF) length--;
-    if (first == last && !length) return 0;
+    if (first == last && !length) return;
     SearchBox_SaveUndo();
     memmove(g_sbText + first + length, g_sbText + last, (g_sbLen - last + 1) * sizeof(wchar_t));
     memcpy(g_sbText + first, insert, length * sizeof(wchar_t));
@@ -2247,7 +2273,6 @@ static int SearchBox_ReplaceSelection(const wchar_t *insert)
     g_sbCaretOn = 1;
     SearchBox_Update();
     InvalidateRect(g_hSearchEdit, NULL, FALSE);
-    return 1;
 }
 
 static int SearchBox_Prev(int pos)
@@ -2295,7 +2320,6 @@ static void SearchBox_Paste(HWND window)
         SIZE_T maxChars = GlobalSize(memory) / sizeof(wchar_t);
         for (SIZE_T i = 0; i < maxChars && source[i] && count < 510; i++) {
             wchar_t c = source[i];
-            if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
             if ((c>=L'a' && c<=L'z') || (c>=L'A' && c<=L'Z') || (c>=L'0' && c<=L'9')) insert[count++] = c;
         }
         insert[count] = 0;
@@ -2331,9 +2355,6 @@ static LRESULT CALLBACK SearchBoxWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         ImmAssociateContext(hWnd, NULL);
         return 0;
 
-    case WM_GETDLGCODE:
-        return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
-
     case WM_IME_SETCONTEXT:
         return 0;
 
@@ -2364,8 +2385,6 @@ static LRESULT CALLBACK SearchBoxWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
     case WM_LBUTTONUP:
         if(GetCapture()==hWnd)ReleaseCapture();
         return 0;
-    case WM_LBUTTONDBLCLK:
-        g_sbAnchor=0;g_sbCursor=g_sbLen;InvalidateRect(hWnd,NULL,FALSE);return 0;
     case WM_COPY:SearchBox_CopySelection(hWnd);return 0;
     case WM_CUT:if(SearchBox_CopySelection(hWnd))SearchBox_ReplaceSelection(L"");return 0;
     case WM_PASTE:SearchBox_Paste(hWnd);return 0;
@@ -2457,20 +2476,28 @@ static LRESULT CALLBACK SearchBoxWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         HBITMAP oldBitmap = SelectObject(mem, bitmap);
         FillRect(mem, &client, g_hCardBrush);
 
+        /* Sky: a soft pill that turns white with an accent ring on focus.
+           Pop: an outlined field that lifts onto a hard shadow on focus. */
         RECT pill = {0, 0, client.right, client.bottom};
-        Dash_RoundFill(mem, &pill, client.bottom, CLR_SEARCH);
-        if (g_sbFocus) {
-            RECT focus = {0, 0, client.right, client.bottom};
-            Dash_RoundStroke(mem, &focus, client.bottom, DS(2), CLR_ACCENT);
+        COLORREF fill = g_sbFocus ? g_skin->fieldFocus : CLR_SEARCH;
+        if (SKIN_POP) {
+            int shadow = DS(3);
+            pill.right -= shadow;
+            pill.bottom -= shadow;
+            Dash_DrawBox(mem, &pill, DS(g_skin->controlRadius * 2 + 4), fill, g_sbFocus ? shadow : 0);
+        } else {
+            Skin_RoundFill(mem, &pill, client.bottom, fill);
+            if (g_sbFocus) Skin_RoundStroke(mem, &pill, client.bottom, DS(2), CLR_ACCENT);
         }
 
+        COLORREF glass = SKIN_POP ? CLR_TEXT : CLR_SECONDARY;
         int iconX = DS(15);
-        int iconY = client.bottom / 2 - DS(6);
+        int iconY = pill.bottom / 2 - DS(6);
         RECT circle = {iconX, iconY, iconX + DS(10), iconY + DS(10)};
-        Dash_RoundStroke(mem, &circle, DS(10), DS(2), CLR_SECONDARY);
-        Dash_LineAA(mem, iconX + DS(8), iconY + DS(8), iconX + DS(14), iconY + DS(14), DS(2), CLR_SECONDARY);
+        Skin_RoundStroke(mem, &circle, DS(10), DS(2), glass);
+        Skin_LineAA(mem, iconX + DS(8), iconY + DS(8), iconX + DS(14), iconY + DS(14), DS(2), glass);
 
-        RECT textRc = {DS(39), 0, client.right - DS(14), client.bottom};
+        RECT textRc = {DS(39), 0, pill.right - DS(14), pill.bottom};
         SetBkMode(mem, TRANSPARENT);
         HFONT oldFont = SelectObject(mem, g_hSearchFont);
         if (g_sbLen == 0) {
@@ -2479,7 +2506,7 @@ static LRESULT CALLBACK SearchBoxWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         } else {
             int first=g_sbCursor<g_sbAnchor?g_sbCursor:g_sbAnchor,last=g_sbCursor>g_sbAnchor?g_sbCursor:g_sbAnchor;
-            if(first!=last){SIZE a={0},b={0};GetTextExtentPoint32W(mem,g_sbText,first,&a);GetTextExtentPoint32W(mem,g_sbText,last,&b);RECT selected={textRc.left+a.cx,DS(8),textRc.left+b.cx,client.bottom-DS(8)};HBRUSH brush=CreateSolidBrush(CLR_HOVER);FillRect(mem,&selected,brush);DeleteObject(brush);}
+            if(first!=last){SIZE a={0},b={0};GetTextExtentPoint32W(mem,g_sbText,first,&a);GetTextExtentPoint32W(mem,g_sbText,last,&b);RECT selected={textRc.left+a.cx,DS(8),textRc.left+b.cx,pill.bottom-DS(8)};HBRUSH brush=CreateSolidBrush(g_skin->textSelection);FillRect(mem,&selected,brush);DeleteObject(brush);}
             SetTextColor(mem, CLR_TEXT);
             DrawTextW(mem, g_sbText, g_sbLen, &textRc,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -2493,7 +2520,7 @@ static LRESULT CALLBACK SearchBoxWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
             HPEN oldCaret = SelectObject(mem, caret);
             int x = textRc.left + size.cx;
             MoveToEx(mem, x, DS(10), NULL);
-            LineTo(mem, x, client.bottom - DS(10));
+            LineTo(mem, x, pill.bottom - DS(10));
             SelectObject(mem, oldCaret);
             DeleteObject(caret);
         }
@@ -2647,6 +2674,8 @@ static void Dash_AddDockItem(HWND hParent)
 
 static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    /* Shortcut and Add menus are drawn in the Dashboard's style. */
+    if (SkinMenu_HandleMessage(msg, lp)) return TRUE;
     switch (msg) {
     case WM_CREATE: {
         g_dashDpi = Dash_GetWindowDpi(hWnd);
@@ -2791,10 +2820,14 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         DRAWITEMSTRUCT *draw = (DRAWITEMSTRUCT*)lp;
         if (draw->CtlType == ODT_STATIC && draw->CtlID == DID_SEARCH_NOTICE) {
             FillRect(draw->hDC, &draw->rcItem, g_hCardBrush);
-            Dash_RoundFill(draw->hDC, &draw->rcItem, DS(12), CLR_SEARCH);
-            Dash_RoundOutline(draw->hDC, &draw->rcItem, DS(12), CLR_BORDER);
+            if (SKIN_POP) {
+                Dash_DrawBox(draw->hDC, &draw->rcItem, DS(g_skin->controlRadius * 2), g_skin->notice, 0);
+            } else {
+                Skin_RoundFill(draw->hDC, &draw->rcItem, DS(16), g_skin->notice);
+                Dash_RoundOutline(draw->hDC, &draw->rcItem, DS(16), CLR_BORDER);
+            }
             SetBkMode(draw->hDC, TRANSPARENT);
-            SetTextColor(draw->hDC, CLR_SECONDARY);
+            SetTextColor(draw->hDC, g_skin->onNotice);
             HFONT oldFont = SelectObject(draw->hDC, g_hSmallFont);
             RECT text = draw->rcItem;
             InflateRect(&text, -DS(12), 0);
@@ -2804,14 +2837,21 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
             return TRUE;
         }
         if (draw->CtlType == ODT_STATIC && draw->CtlID == DID_DOCK_PAGE) {
-            FillRect(draw->hDC, &draw->rcItem, g_hCardBrush);
+            Skin_ColorRect(draw->hDC, draw->rcItem, Dash_ControlSurface(draw->hwndItem));
             RECT rect = draw->rcItem;
-            InflateRect(&rect, -DS(1), -DS(1));
-            Dash_RoundFill(draw->hDC, &rect, DS(10), CLR_HOVER);
+            if (SKIN_POP) {
+                /* Line up with the neighbouring buttons, which sit above their shadows. */
+                rect.right -= DS(g_skin->controlShadow);
+                rect.bottom -= DS(g_skin->controlShadow);
+                Dash_DrawBox(draw->hDC, &rect, DS(g_skin->controlRadius * 2), CLR_ACCENT, 0);
+            } else {
+                InflateRect(&rect, -DS(1), -DS(1));
+                Skin_RoundFill(draw->hDC, &rect, DS(g_skin->controlRadius * 2), CLR_TINT);
+            }
             wchar_t text[32];
             GetWindowTextW(draw->hwndItem, text, 32);
             SetBkMode(draw->hDC, TRANSPARENT);
-            SetTextColor(draw->hDC, CLR_ACCENT);
+            SetTextColor(draw->hDC, SKIN_POP ? CLR_TEXT : CLR_ACCENT);
             HFONT oldFont = SelectObject(draw->hDC, g_hSmallFont);
             DrawTextW(draw->hDC, text, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(draw->hDC, oldFont);
@@ -2846,7 +2886,10 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         if (selected || hover) {
             RECT highlight = draw->rcItem;
             InflateRect(&highlight, -DS(3), -DS(2));
-            Dash_RoundFill(draw->hDC, &highlight, DS(16), background);
+            int diameter = DS(g_skin->rowRadius * 2);
+            Skin_RoundFill(draw->hDC, &highlight, diameter, background);
+            if (selected && SKIN_POP)
+                Skin_RoundStroke(draw->hDC, &highlight, diameter, DS(g_skin->controlLine), CLR_BORDER);
         }
         SetBkMode(draw->hDC, TRANSPARENT);
         SetTextColor(draw->hDC, foreground);
@@ -2860,10 +2903,11 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         if (pending >= 0) {
             RECT badge = {textRc.left, textRc.top + DS(7),
                           textRc.left + DS(27), textRc.bottom - DS(7)};
-            Dash_RoundFill(draw->hDC, &badge, DS(10), selected ? CLR_ON_ACCENT : CLR_ACCENT);
+            if (SKIN_POP) Dash_DrawBox(draw->hDC, &badge, DS(20), selected ? CLR_CARD : CLR_ACCENT, 0);
+            else Skin_RoundFill(draw->hDC, &badge, DS(20), selected ? CLR_ON_ACCENT : CLR_ACCENT);
             wchar_t order[16];
             swprintf(order, 16, L"%d", pending + 1);
-            SetTextColor(draw->hDC, selected ? CLR_ACCENT : CLR_ON_ACCENT);
+            SetTextColor(draw->hDC, SKIN_POP ? CLR_TEXT : selected ? CLR_ACCENT : CLR_ON_ACCENT);
             SelectObject(draw->hDC, g_hSmallFont);
             DrawTextW(draw->hDC, order, -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SetTextColor(draw->hDC, foreground);
@@ -2878,8 +2922,9 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
             swprintf(count, 24, L"%d×", g_mostCounts[draw->itemID]);
             countRc.top += DS(6);
             countRc.bottom -= DS(6);
-            if (!selected) Dash_RoundFill(draw->hDC, &countRc, DS(8), CLR_SEARCH);
-            SetTextColor(draw->hDC, selected ? CLR_ON_ACCENT : CLR_SECONDARY);
+            if (SKIN_POP) Dash_DrawBox(draw->hDC, &countRc, DS(22), CLR_CARD, 0);
+            else if (!selected) Skin_RoundFill(draw->hDC, &countRc, DS(22), CLR_SEARCH);
+            SetTextColor(draw->hDC, SKIN_POP ? CLR_TEXT : selected ? CLR_ON_ACCENT : CLR_SECONDARY);
             SelectObject(draw->hDC, g_hSmallFont);
             DrawTextW(draw->hDC, count, -1, &countRc,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -2965,23 +3010,27 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         HBITMAP oldBitmap = SelectObject(mem, bitmap);
         FillRect(mem, &client, g_hWindowBrush);
 
-        Dash_DrawCard(mem, &g_rcSearchCard);
-        Dash_DrawCard(mem, &g_rcMostCard);
-        Dash_DrawCard(mem, &g_rcDockCard);
-        HPEN separator = CreatePen(PS_SOLID, DS(1), CLR_SEPARATOR);
-        HPEN oldPen = SelectObject(mem, separator);
-        MoveToEx(mem, g_rcDockCard.left + DS(16), g_rcDockCard.top + DS(46), NULL);
-        LineTo(mem, g_rcDockCard.right - DS(16), g_rcDockCard.top + DS(46));
-        SelectObject(mem, oldPen);
-        DeleteObject(separator);
+        /* Pop gives Most Used and the shortcut card coloured header strips;
+           Sky separates the shortcut header with a hairline. */
+        Dash_DrawCard(mem, &g_rcSearchCard, 0, 0);
+        Dash_DrawCard(mem, &g_rcMostCard, g_skin->stripMost, SKIN_POP ? DS(36) : 0);
+        Dash_DrawCard(mem, &g_rcDockCard, g_skin->stripDock, SKIN_POP ? DS(50) : 0);
+        if (!SKIN_POP) {
+            HPEN separator = CreatePen(PS_SOLID, DS(1), CLR_SEPARATOR);
+            HPEN oldPen = SelectObject(mem, separator);
+            MoveToEx(mem, g_rcDockCard.left + DS(16), g_rcDockCard.top + DS(46), NULL);
+            LineTo(mem, g_rcDockCard.right - DS(16), g_rcDockCard.top + DS(46));
+            SelectObject(mem, oldPen);
+            DeleteObject(separator);
+        }
 
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, CLR_TEXT);
         HFONT oldFont = SelectObject(mem, g_hSectionFont);
         RECT mostTitle = {g_rcMostCard.left + DS(16),
-                          g_rcMostCard.top + DS(12),
+                          g_rcMostCard.top + DS(SKIN_POP ? 2 : 12),
                           g_rcMostCard.right - DS(16),
-                          g_rcMostCard.top + DS(40)};
+                          g_rcMostCard.top + DS(SKIN_POP ? 34 : 40)};
         DrawTextW(mem, SC_Text(L"Most Used", L"常用命令"), -1, &mostTitle,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         wchar_t dockTitle[SC_NAME_CAP];
@@ -2992,6 +3041,9 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
         DrawTextW(mem, dockTitle, -1, &g_rcDockTitle,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         SelectObject(mem, oldFont);
+        if (g_skin->windowBorder)
+            Skin_RoundStroke(mem, &client, DS(g_skin->windowRadius * 2),
+                             DS(g_skin->windowBorder), g_skin->windowEdge);
 
         int opacity = g_cfg.dashboardOpacity;
         if (opacity < 20) opacity = 20;
@@ -3055,12 +3107,13 @@ static LRESULT CALLBACK DashboardWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM 
 
     case WM_DESTROY:
         g_dashOpening=0;
+        if (g_dashForegroundHook) { UnhookWinEvent(g_dashForegroundHook); g_dashForegroundHook = NULL; }
         KillTimer(hWnd,DASH_FOCUS_TIMER);
         Dash_ResetPending();
         g_ctrlClickIdx = -1;
         KillTimer(hWnd, DASH_NOTICE_TIMER);
         Dash_DestroySmoothFrame(hWnd);
-        Dash_DeleteShapeSurface();
+        Skin_DeleteShapeSurface();
         Dash_DeleteFonts();
         if (g_hWindowBrush) {
             DeleteObject(g_hWindowBrush);
@@ -3095,6 +3148,30 @@ void Dashboard_ApplyLanguage(void)
     RedrawWindow(g_hDash, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
+/* Another window has become the foreground window, so the launcher goes.
+   Losing the foreground normally arrives as WM_ACTIVATE, but not after the
+   Dashboard took it through another thread's input queue (see
+   Dash_TakeSearchFocus): Windows then tells the Dashboard nothing when the
+   user clicks another window, and it stayed open, unfocused. The mouse
+   listener does not always see that click either: it skips injected clicks
+   and is unloaded while Settings is open. So the foreground window itself is
+   watched. */
+static void Dash_ForegroundMoved(void)
+{
+    if (!Dashboard_IsVisible() || g_dashOpening || g_dockDialog || !IsWindowEnabled(g_hDash)) return;
+    HWND foreground = GetForegroundWindow();
+    if (!foreground || foreground == g_hDash || IsChild(g_hDash, foreground) ||
+        GetWindow(foreground, GW_OWNER) == g_hDash) return;
+    Dashboard_Close();
+}
+
+static void CALLBACK Dash_ForegroundEvent(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object,
+                                          LONG child, DWORD thread, DWORD time)
+{
+    (void)hook; (void)event; (void)window; (void)object; (void)child; (void)thread; (void)time;
+    Dash_ForegroundMoved();
+}
+
 void Dashboard_Init(void)
 {
     Dashboard_ApplyTheme();
@@ -3114,7 +3191,7 @@ void Dashboard_Init(void)
         classRegistered = 1;
     }
 
-    HANDLE oldContext = Dash_SetThreadDpiContext((HANDLE)(LONG_PTR)-4);
+    DPI_AWARENESS_CONTEXT oldContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     g_hDash = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
         L"SC_Dashboard", L"SC.zhichg",
@@ -3124,9 +3201,13 @@ void Dashboard_Init(void)
         NULL, NULL, g_hInst, NULL);
 
     if (!g_hDash) {
-        if (oldContext) Dash_SetThreadDpiContext(oldContext);
+        if (oldContext) SetThreadDpiAwarenessContext(oldContext);
         return;
     }
+    /* Delivered through this thread's message loop; costs nothing between
+       foreground changes. Without it the WM_ACTIVATE path still works. */
+    g_dashForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
+                                           Dash_ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
 
     Dash_ApplyWindowOpacity(g_hDash);
     Dash_ResizeForDock(g_hDash, NULL);
@@ -3134,7 +3215,7 @@ void Dashboard_Init(void)
     Dash_ValidateDockConfig();
     Dash_RequestIcons();
     Dash_UpdateDockNavigation();
-    if (oldContext) Dash_SetThreadDpiContext(oldContext);
+    if (oldContext) SetThreadDpiAwarenessContext(oldContext);
 }
 
 void Dashboard_Show(void)
@@ -3150,7 +3231,7 @@ void Dashboard_Show(void)
         Dash_SetDockView(0, 0);
         goto activate;
     }
-    HANDLE oldContext = Dash_SetThreadDpiContext((HANDLE)(LONG_PTR)-4);
+    DPI_AWARENESS_CONTEXT oldContext = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     g_dockFolder = g_dockPage = g_dockWheel = g_dockRowOffset = g_dockKeyCell = 0;
     Dash_ResetPending();
     g_ctrlClickIdx = -1;
@@ -3169,7 +3250,7 @@ void Dashboard_Show(void)
     SetPropW(g_hMostList, L"SC_Hover", (HANDLE)(LONG_PTR)-1);
     Dash_ApplyWindowOpacity(g_hDash);
     SetTimer(g_hSearchEdit, 1, 530, NULL);
-    if (oldContext) Dash_SetThreadDpiContext(oldContext);
+    if (oldContext) SetThreadDpiAwarenessContext(oldContext);
 
 activate:
     KillTimer(g_hDash,DASH_FOCUS_TIMER);
@@ -3248,7 +3329,7 @@ int Dashboard_IsVisible(void)
     return g_hDash && IsWindowVisible(g_hDash);
 }
 
-int Dashboard_HasFocus(void)
+static int Dashboard_HasFocus(void)
 {
     return Dashboard_IsVisible() && !g_dockDialog && !GetCapture() && IsWindowEnabled(g_hDash) && GetForegroundWindow()==g_hDash;
 }
@@ -3284,9 +3365,4 @@ int Dashboard_HandlePhysicalKey(UINT message,DWORD vk,DWORD scan,DWORD flags)
     if(vk==VK_CONTROL || vk==VK_LCONTROL || vk==VK_RCONTROL || vk==VK_SHIFT || vk==VK_LSHIFT || vk==VK_RSHIFT || vk==VK_MENU || vk==VK_LMENU || vk==VK_RMENU || vk==VK_LWIN || vk==VK_RWIN)return 0;
     if(flags&LLKHF_ALTDOWN || (GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)return 0;
     Dashboard_ForwardKey(vk,scan,flags);g_dashPhysicalKeys[vk]=1;return 1;
-}
-void Dashboard_ApplyLayout(void)
-{
-    if(!g_hDash)return;
-    Dash_ResizeForDock(g_hDash,NULL);Dash_Layout(g_hDash);Dash_RequestIcons();RedrawWindow(g_hDash,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN);
 }

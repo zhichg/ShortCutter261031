@@ -8,9 +8,9 @@ try {
     & $resourceCompiler src/resource.rc -o tests/gesture_zones-resource.o
     if ($LASTEXITCODE -ne 0) { throw 'Gesture zones test resources failed to compile.' }
     & $compiler -static -Os -Wall -Wextra -Werror -o tests/gesture_zones.exe tests/gesture_zones.c tests/gesture_zones-resource.o `
-        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
+        -lcomctl32 -lgdi32 -luser32 -lkernel32 -lshell32 -limm32 -lole32 -luuid -lcomdlg32 -ladvapi32 -luxtheme
     if ($LASTEXITCODE -ne 0) { throw 'Gesture zones test compilation failed.' }
-    & .\tests\gesture_zones.exe
+    Invoke-ShortCutterTest .\tests\gesture_zones.exe
     if ($LASTEXITCODE -ne 0) { throw 'Gesture zones tests failed.' }
 } finally {
     foreach ($file in 'gesture_zones.exe','gesture_zones-resource.o') {

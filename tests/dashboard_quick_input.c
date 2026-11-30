@@ -20,20 +20,23 @@ void Config_Load(void) { }
 void Config_SetDefaults(void) { }
 BOOL Config_AutoStart(int enable) { (void)enable; return TRUE; }
 void Scripts_ScanAndSync(void) { }
-void UI_Show(HWND parent) { (void)parent; }
+void UI_Show(void) { }
 void Gesture_Start(void) { }
 void Gesture_Stop(void) { }
 int Gesture_IsActive(void) { return gestureActive; }
-int Gesture_Match(const char *chain, int count, int modifier, int zone)
-{ (void)chain; (void)count; (void)modifier; (void)zone; return -1; }
-void Action_ExecuteCustom(const GestureDef *gesture) { (void)gesture; }
 void Action_ExecuteCommand(int id) { executed = id; }
 void Action_NoteUserInput(void) { }
 LRESULT Action_HandleForeground(UINT message, WPARAM target, LPARAM generation)
 { (void)message; (void)target; (void)generation; return 0; }
 int Action_HandleForegroundHotkey(WPARAM id, LPARAM key)
 { (void)id; (void)key; return 0; }
+#include "foreground_shim.h"
+#define GetForegroundWindow Shim_GetForegroundWindow
+#define SetForegroundWindow Shim_SetForegroundWindow
 #include "../src/dashboard.c"
+#include "../src/pinyin.c"
+#undef GetForegroundWindow
+#undef SetForegroundWindow
 
 #define FH(n) ((HWND)(INT_PTR)(n))
 static HWND foreground = FH(1);
@@ -118,6 +121,7 @@ static LRESULT CALLBACK Sink(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_SC_QUICKINPUT) { QuickInput_Dispatch(); return 0; }
     if (msg == WM_SC_DASHICONS) { Dashboard_AcceptIcons(); return 0; }
     if (msg == WM_APP + 300) { Action_ExecuteCommand((int)wp); return 0; }
+    if (msg == WM_SC_DASHRUN) { Action_ExecuteCommand((int)wp); return 0; }
     return DefWindowProcW(window, msg, wp, lp);
 }
 static void Pump(void)
@@ -274,13 +278,13 @@ int main(void)
 
 DWORD Config_GetLastError(void){return ERROR_WRITE_FAULT;}
 BOOL UI_ProcessDialogMessage(MSG *message){(void)message;return FALSE;}
-int UI_GetLanguage(void){return g_cfg.uiLanguage;}
 int UI_IsCapturingInput(void){return 0;}
 void Gesture_Cancel(void){}
 void Gesture_DiscardPendingEvents(void){}
-void Gesture_HandleMatch(WPARAM wp,LPARAM lp){(void)wp;(void)lp;}
+void Gesture_HandleMatch(LPARAM lp){(void)lp;}
 void Gesture_OnDisplayChange(void){}
 int Gesture_GetHookStatus(void){return 1;}
+int Gesture_IsSuspended(void){return 0;}
 void Action_Tick(void){}
 void Action_Cancel(void){}
 void Action_Shutdown(void){}

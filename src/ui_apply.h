@@ -1,7 +1,8 @@
 /* Settings use a private draft. File and startup changes occur only on Apply. */
 typedef struct { wchar_t from[SC_PATH_CAP], to[SC_PATH_CAP]; int moved; } UI_ScriptMove;
-static UI_ScriptMove g_uiMoves[MAX_COMMANDS];
-static AppConfig g_uiBackup;
+/* Rollback state (several megabytes) exists only while UI_Apply runs. */
+static UI_ScriptMove *g_uiMoves; /* MAX_COMMANDS entries */
+static AppConfig *g_uiBackup;
 
 static int UI_Number(HWND parent, int id, int minimum, int maximum, int *value)
 {
@@ -24,22 +25,22 @@ static int UI_ReadPreferences(HWND parent)
     g_cfg.mouseButton=(int)SendMessageW(g_hMouseBtn,CB_GETCURSEL,0,0)+1;
     g_cfg.dashboardOpacity=(int)SendMessageW(g_hDashOpacity,TBM_GETPOS,0,0);
     const int ids[]={CID_DASH_QUICK,CID_DASH_QUICK_DESKTOP,CID_DASH_QUICK_EXPLORER,
-        CID_AUTOSTART,3004,3005,CID_DASH_COMPACT};
+        CID_AUTOSTART,3004,3005};
     int *values[]={&g_cfg.dashboardQuickInput,&g_cfg.dashboardQuickDesktop,&g_cfg.dashboardQuickExplorer,
-        &g_cfg.autoStart,&g_cfg.trailEnabled,&g_cfg.zoneLinesEnabled,&g_cfg.dashboardCompact};
-    for(int i=0;i<7;i++) *values[i]=SendDlgItemMessageW(parent,ids[i],BM_GETCHECK,0,0)==BST_CHECKED;
+        &g_cfg.autoStart,&g_cfg.trailEnabled,&g_cfg.zoneLinesEnabled};
+    for(int i=0;i<6;i++) *values[i]=SendDlgItemMessageW(parent,ids[i],BM_GETCHECK,0,0)==BST_CHECKED;
     g_cfg.trailGlowColor=(int)g_glowColor; g_cfg.trailInnerColor=(int)g_innerColor; g_cfg.zoneLineColor=(int)g_zoneColor;
     return 1;
 }
 static int UI_PrepareScriptMoves(void)
 {
-    memset(g_uiMoves,0,sizeof(g_uiMoves));
+    memset(g_uiMoves,0,sizeof(*g_uiMoves)*MAX_COMMANDS);
     wchar_t scriptDir[SC_PATH_CAP], fullDir[SC_PATH_CAP];
     if(swprintf(scriptDir,SC_PATH_CAP,L"%ls\\scripts",GetExeDir())<0 ||
        !GetFullPathNameW(scriptDir,SC_PATH_CAP,fullDir,NULL)) return 0;
     for(int i=0;i<g_cfg.commandCount;i++) {
         Command *candidate=&g_cfg.commands[i]; const Command *old=NULL;
-        for(int j=0;j<g_uiBackup.commandCount;j++) if(g_uiBackup.commands[j].id==candidate->id) {old=&g_uiBackup.commands[j];break;}
+        for(int j=0;j<g_uiBackup->commandCount;j++) if(g_uiBackup->commands[j].id==candidate->id) {old=&g_uiBackup->commands[j];break;}
         if(!old || old->type!=CMD_SCRIPT || !strcmp(old->name,candidate->name))continue;
         wchar_t source[SC_PATH_CAP], absolute[SC_PATH_CAP], name[SC_NAME_CAP];
         if(!SC_WideFromUtf8(source,SC_PATH_CAP,old->runPath) || !GetFullPathNameW(source,SC_PATH_CAP,absolute,NULL))return 0;
@@ -65,11 +66,9 @@ static void UI_RollbackScriptMoves(void)
         g_uiMoves[i].moved=0;
     }
 }
-static int UI_Apply(HWND parent)
+static int UI_ApplyDraft(void)
 {
-    Settings_CaptureColumns();
-    if(!UI_ReadPreferences(parent))return 0;
-    AppConfig *actual=UI_ActualConfig(); g_uiBackup=*actual;
+    AppConfig *actual=UI_ActualConfig(); *g_uiBackup=*actual;
     /* Keep runtime usage and Dashboard edits made while Settings was open. */
     memcpy(g_cfg.usage,actual->usage,sizeof(g_cfg.usage));
     memcpy(g_cfg.dockItems,actual->dockItems,sizeof(g_cfg.dockItems));
@@ -93,19 +92,34 @@ static int UI_Apply(HWND parent)
     }
     if(failure) {
         /* Reverse system state before restoring the saved configuration. */
-        if(startupChanged && actual->autoStart==requestedStartup && !Config_AutoStart(g_uiBackup.autoStart))
+        if(startupChanged && actual->autoStart==requestedStartup && !Config_AutoStart(g_uiBackup->autoStart))
             SC_ReportError(SC_Text(L"Restore startup preference",L"还原开机启动设置"),Config_GetLastError());
-        *actual=g_uiBackup; UI_RollbackScriptMoves();
+        *actual=*g_uiBackup; UI_RollbackScriptMoves();
         /* Script paths in the draft must remain original so retry is safe. */
         for(int i=0;i<g_cfg.commandCount;i++)if(g_uiMoves[i].from[0])SC_Utf8FromWide(g_cfg.commands[i].runPath,sizeof(g_cfg.commands[i].runPath),g_uiMoves[i].from);
-        SetWindowTextW(g_hStatus,failure==ERROR_CANCELLED?
-            SC_Text(L"Save cancelled; changes have not been applied",L"已取消保存，更改尚未应用"):
-            SC_Text(L"Save failed; changes have not been applied",L"保存失败，更改尚未应用"));
+        SetWindowTextW(g_hStatus,SC_Text(L"Save failed; changes have not been applied",L"保存失败，更改尚未应用"));
         SC_ReportError(startupFailed?SC_Text(L"Change Windows startup setting",L"更改开机启动设置"):
             SC_Text(L"Apply settings",L"应用设置"),failure); return 0;
     }
     g_uiDraft=*actual; g_settingsDirty=0;g_windowSizeSaveFailed=0;
-    Gesture_Cancel(); QuickInput_Cancel(); Hotkeys_Register();
-    Dashboard_ApplyOpacity(); Dashboard_ApplyTheme(); Dashboard_ApplyLayout(); Dashboard_ApplyLanguage(); Tray_ApplyLanguage();
+    QuickInput_Cancel(); Hotkeys_Register();
+    Dashboard_ApplyOpacity(); Dashboard_ApplyTheme(); Dashboard_ApplyLanguage(); Tray_ApplyLanguage();
     SetWindowTextW(g_hStatus,SC_Text(L"Saved and applied",L"已保存并应用")); return 1;
+}
+static int UI_Apply(HWND parent)
+{
+    Settings_CaptureColumns();
+    if(!UI_ReadPreferences(parent))return 0;
+    g_uiBackup=HeapAlloc(GetProcessHeap(),0,sizeof(*g_uiBackup));
+    g_uiMoves=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*g_uiMoves)*MAX_COMMANDS);
+    int applied=0;
+    if(g_uiBackup && g_uiMoves) applied=UI_ApplyDraft();
+    else {
+        SetWindowTextW(g_hStatus,SC_Text(L"Save failed; changes have not been applied",L"保存失败，更改尚未应用"));
+        SC_ReportError(SC_Text(L"Apply settings",L"应用设置"),ERROR_NOT_ENOUGH_MEMORY);
+    }
+    if(g_uiMoves)HeapFree(GetProcessHeap(),0,g_uiMoves);
+    if(g_uiBackup)HeapFree(GetProcessHeap(),0,g_uiBackup);
+    g_uiMoves=NULL;g_uiBackup=NULL;
+    return applied;
 }
